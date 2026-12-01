@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: shellcheck install.sh
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+
+  # The install scripts against a release made of this commit
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: ./scripts/package.sh "${{ matrix.target }}"
+      - name: Serve
+        run: |
+          cd dist
+          cat ./*.sha256 > SHA256SUMS
+          python -m http.server 8931 --bind 127.0.0.1 >/dev/null 2>&1 &
+          for _ in $(seq 20); do curl -fs http://127.0.0.1:8931/SHA256SUMS && break; sleep 1; done
+      - name: Install (sh)
+        if: runner.os != 'Windows'
+        env:
+          MODLIST_DOWNLOAD_URL: http://127.0.0.1:8931
+        run: |
+          sh -c "$(cat install.sh)"
+          "$HOME/.local/bin/modlist" --version
+      - name: Install (Windows PowerShell)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          MODLIST_DOWNLOAD_URL: http://127.0.0.1:8931
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          modlist --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install again (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MODLIST_DOWNLOAD_URL: http://127.0.0.1:8931
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          modlist --version
+          $count = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -like '*Programs\modlist' }).Count
+          if ($count -ne 1) { throw "PATH lists modlist $count times" }
+      - name: A damaged download is refused
+        if: runner.os != 'Windows'
+        env:
+          MODLIST_DOWNLOAD_URL: http://127.0.0.1:8931
+          MODLIST_INSTALL_DIR: ${{ runner.temp }}/damaged
+        run: |
+          echo x >> dist/modlist-${{ matrix.target }}.tar.gz
+          if sh install.sh; then exit 1; fi
+          test -z "$(ls -A "$MODLIST_INSTALL_DIR")"

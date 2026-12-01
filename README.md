@@ -4,9 +4,19 @@ modlist.org on the command line: browse mods, read versions and changelogs, down
 
 ## Install
 
+Linux and macOS:
+
 ```bash
-cargo install --path .
+sh -c "$(curl -sS https://modlist.org/install.sh)"
 ```
+
+Windows (PowerShell):
+
+```powershell
+irm https://modlist.org/install.ps1 | iex
+```
+
+`MODLIST_VERSION` picks a version and `MODLIST_INSTALL_DIR` a directory. Running it again updates. From source: `cargo install --path .`
 
 ## Use
 
@@ -83,6 +93,16 @@ src/
 ├── style.rs      # Overlayer V5 palette (mirrors tokens.css in modlist-org)
 └── labels.rs     # Games, categories, loaders and platforms
 ```
+
+### Release
+
+Set `version` in `Cargo.toml`, run `cargo check`, commit, then push a matching tag:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+GitHub Actions builds every platform and publishes the release the install scripts download.
 
 ## License
 

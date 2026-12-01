@@ -1,0 +1,36 @@
+[package]
+name = "modlist-org-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "modlist.org on the command line"
+repository = "https://github.com/modlist-org/modlist-org-cli"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "modlist"
+path = "src/main.rs"
+
+[dependencies]
+anstream = "1"
+anstyle = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive", "wrap_help"] }
+clap_complete = "4"
+jaq-core = "3"
+jaq-json = "2"
+jaq-std = "3"
+open = "5"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "http2", "rustls-tls-webpki-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+terminal_size = "0.4"
+toml = "1"
+unicode-width = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

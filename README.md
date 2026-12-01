@@ -1,0 +1,89 @@
+# modlist
+
+modlist.org on the command line: browse mods, read versions and changelogs, download files and call the API.
+
+## Install
+
+```bash
+cargo install --path .
+```
+
+## Use
+
+```bash
+modlist mod list --game adofai --sort updated
+modlist search key viewer
+modlist mod view quartz
+modlist version list quartz --branch alpha
+modlist version view quartz@2.1.1
+modlist download quartz --loader melonloader
+modlist org view modlist-org
+modlist browse quartz
+```
+
+A mod is named by its slug or its modlist.org URL. `slug@version` picks a version; without one it is the latest of the default branch.
+
+### Scripts
+
+Piped output is tab-separated, one item per line. `--json` takes the fields to print, and `--jq` filters them:
+
+```bash
+modlist mod list --json slug,downloads --jq '.[] | select(.downloads > 100) | .slug'
+modlist api mods/quartz --jq '.mod.branches[].name'
+```
+
+`--json` without fields lists them. Exit codes: `0` done, `1` failed, `2` wrong usage, `4` login needed.
+
+### Project file
+
+A `.modlist.toml` beside a mod's source names the mod for every command run in or below that directory:
+
+```toml
+mod = "overlayer"
+branch = "main"
+```
+
+```bash
+modlist version view        # latest version of overlayer
+modlist download @5.9.1
+```
+
+### Environment
+
+| Variable | |
+| --- | --- |
+| `MODLIST_TOKEN` | Token sent to modlist.org, and only there |
+| `MODLIST_HOST` | Server to use instead of `https://modlist.org` (`http` for localhost only) |
+| `NO_COLOR` | Turn colours off |
+
+### Completion
+
+```bash
+modlist completion zsh > ~/.zfunc/_modlist
+```
+
+## Develop
+
+```bash
+cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Tests run against a local server. Do not test downloads against modlist.org: every request counts as one.
+
+```
+src/
+├── cli.rs        # Arguments
+├── commands/     # One file per command group
+├── api.rs        # HTTP API client
+├── model.rs      # API shapes and --json fields
+├── target.rs     # slug@version, URLs and .modlist.toml
+├── files.rs      # Picking a file (mirrors the server) and naming it
+├── output.rs     # Terminal, tab-separated and JSON output
+├── markdown.rs   # Descriptions and changelogs
+├── style.rs      # Overlayer V5 palette (mirrors tokens.css in modlist-org)
+└── labels.rs     # Games, categories, loaders and platforms
+```
+
+## License
+
+[GPL-3.0](LICENSE.md)

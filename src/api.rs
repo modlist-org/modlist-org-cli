@@ -1,0 +1,254 @@
+//! The modlist.org HTTP API.
+
+use std::fmt;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::{Method, StatusCode, Url, header, redirect};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::config;
+use crate::model::{ModDetail, ModPage, OrgDetail, OrgList};
+
+// The server guesses an OS from the user agent, so ours names none
+const USER_AGENT: &str = concat!("modlist-cli/", env!("CARGO_PKG_VERSION"));
+const PAGE_SIZE: usize = 100;
+
+/// A response the API refused with.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.status {
+            StatusCode::UNAUTHORIZED => f.write_str("This needs a login. Set MODLIST_TOKEN."),
+            _ if self.message.is_empty() => write!(f, "HTTP {}", self.status),
+            _ => write!(f, "{} (HTTP {})", self.message, self.status.as_u16()),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+pub struct Api {
+    client: Client,
+    host: Url,
+    token: Option<String>,
+}
+
+#[derive(Default)]
+pub struct ModQuery {
+    pub search: Option<String>,
+    pub games: Vec<String>,
+    pub categories: Vec<String>,
+    pub sort: &'static str,
+    pub limit: usize,
+}
+
+impl Api {
+    pub fn new() -> Result<Self> {
+        let client = Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            // The only redirect is a download's, and its target must not be fetched with our token
+            .redirect(redirect::Policy::none())
+            .build()?;
+        Ok(Self { client, host: config::host()?, token: config::token() })
+    }
+
+    /// A page of the site, such as `["mods", slug]`.
+    pub fn site_url(&self, segments: &[&str]) -> Url {
+        let mut url = self.host.clone();
+        url.set_query(None);
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.clear().extend(segments);
+        }
+        url
+    }
+
+    fn api_url(&self, segments: &[&str]) -> Url {
+        self.site_url(&[&["api"], segments].concat())
+    }
+
+    /// Resolve what the user typed after `modlist api`; never leaves the host's `/api/`.
+    pub fn raw_url(&self, endpoint: &str) -> Result<Url> {
+        let path = endpoint.trim_start_matches('/');
+        let path = path.strip_prefix("api/").unwrap_or(path);
+        let root = self.site_url(&["api", ""]);
+        let url = root.join(&format!("./{path}")).with_context(|| format!("Invalid endpoint: {endpoint}"))?;
+        if url.origin() != root.origin() || !url.path().starts_with(root.path()) {
+            bail!("Endpoint must stay under {root}: {endpoint}");
+        }
+        Ok(url)
+    }
+
+    pub fn request(&self, method: Method, url: Url) -> RequestBuilder {
+        let request = self.client.request(method, url).header(header::ACCEPT, "application/json");
+        match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    pub fn send(&self, request: RequestBuilder) -> Result<Response> {
+        request
+            .send()
+            .map_err(|e| anyhow!("Cannot reach {}: {}", self.host.host_str().unwrap_or("the server"), root_cause(&e)))
+    }
+
+    fn get<T: DeserializeOwned>(&self, url: Url) -> Result<T> {
+        let response = check(self.send(self.request(Method::GET, url))?)?;
+        let body = response.text().context("Cannot read the response")?;
+        serde_json::from_str(&body).context("The server sent something unexpected")
+    }
+
+    /// Mods matching the query, and how many there are in total.
+    pub fn mods(&self, query: &ModQuery) -> Result<ModPage> {
+        // Pages keep one size, or their offsets would not line up
+        let size = query.limit.clamp(1, PAGE_SIZE);
+        let mut result = ModPage::default();
+        for page in 1.. {
+            let mut url = self.api_url(&["mods"]);
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("sortBy", query.sort);
+                pairs.append_pair("limit", &size.to_string());
+                pairs.append_pair("page", &page.to_string());
+                if let Some(search) = &query.search {
+                    pairs.append_pair("search", search);
+                }
+                if !query.games.is_empty() {
+                    pairs.append_pair("game", &query.games.join(","));
+                }
+                if !query.categories.is_empty() {
+                    pairs.append_pair("categories", &query.categories.join(","));
+                }
+            }
+            let next: ModPage = self.get(url)?;
+            let received = next.mods.len();
+            result.mods.extend(next.mods);
+            result.pagination = next.pagination;
+            if received < size || result.mods.len() >= query.limit.min(result.pagination.total) {
+                break;
+            }
+        }
+        result.mods.truncate(query.limit);
+        Ok(result)
+    }
+
+    pub fn mod_detail(&self, slug: &str) -> Result<ModDetail> {
+        self.get(self.api_url(&["mods", slug]))
+            .map_err(|e| not_found(e, "The requested mod could not be found or has not been approved yet."))
+    }
+
+    pub fn orgs(&self) -> Result<OrgList> {
+        self.get(self.api_url(&["orgs"]))
+    }
+
+    pub fn org_detail(&self, slug: &str) -> Result<OrgDetail> {
+        self.get(self.api_url(&["orgs", slug])).map_err(|e| not_found(e, "Organization not found."))
+    }
+
+    /// Where a version's file is hosted. The server counts every call as a download, so call once.
+    pub fn download_location(&self, slug: &str, version: &str, branch_id: &str, file: usize) -> Result<Url> {
+        let mut url = self.api_url(&["mods", slug, "download"]);
+        url.query_pairs_mut()
+            .append_pair("version", version)
+            .append_pair("branch", branch_id)
+            .append_pair("file", &file.to_string());
+        let response = check(self.send(self.request(Method::GET, url))?)?;
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+            .context("The server did not say where the file is")?;
+        let location = response.url().join(location).context("The server sent an invalid download link")?;
+        if !matches!(location.scheme(), "http" | "https") {
+            bail!("The server sent an invalid download link");
+        }
+        Ok(location)
+    }
+
+    /// Fetch a file from wherever it is hosted, without our token.
+    pub fn fetch_file(&self, url: &Url) -> Result<Response> {
+        let client =
+            Client::builder().user_agent(USER_AGENT).connect_timeout(Duration::from_secs(10)).timeout(None).build()?;
+        let host = url.host_str().unwrap_or("the file host").to_string();
+        let response =
+            client.get(url.clone()).send().map_err(|e| anyhow!("Cannot reach {host}: {}", root_cause(&e)))?;
+        if !response.status().is_success() {
+            bail!("{host} refused the download (HTTP {})", response.status().as_u16());
+        }
+        Ok(response)
+    }
+}
+
+/// Pass successes and redirects through; turn the rest into the server's own message.
+fn check(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() || status.is_redirection() {
+        return Ok(response);
+    }
+    let body: Value = response.json().unwrap_or_default();
+    Err(ApiError { status, message: error_message(&body) }.into())
+}
+
+pub fn error_message(body: &Value) -> String {
+    let message = ["statusMessage", "message"].iter().find_map(|key| body[key].as_str().filter(|m| !m.is_empty()));
+    crate::style::clean_line(message.unwrap_or_default())
+}
+
+fn not_found(error: anyhow::Error, message: &'static str) -> anyhow::Error {
+    match error.downcast_ref::<ApiError>() {
+        Some(e) if e.status == StatusCode::NOT_FOUND => anyhow!(message),
+        _ => error,
+    }
+}
+
+// reqwest's own message repeats the URL; the innermost cause is the useful part
+fn root_cause(error: &reqwest::Error) -> String {
+    let mut source: &dyn std::error::Error = error;
+    while let Some(next) = source.source() {
+        source = next;
+    }
+    source.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api() -> Api {
+        Api { client: Client::new(), host: Url::parse("https://modlist.org").unwrap(), token: None }
+    }
+
+    #[test]
+    fn raw_urls_stay_under_the_api() {
+        let api = api();
+        for endpoint in ["mods/quartz", "/mods/quartz", "api/mods/quartz", "/api/mods/quartz"] {
+            assert_eq!(api.raw_url(endpoint).unwrap().as_str(), "https://modlist.org/api/mods/quartz");
+        }
+        assert_eq!(api.raw_url("mods?limit=1").unwrap().query(), Some("limit=1"));
+        for endpoint in
+            ["../admin", "mods/../../x", "..%2f/../../x", "//evil.example/api/x", "https://evil.example/api/"]
+        {
+            let url = api.raw_url(endpoint);
+            assert!(
+                url.as_ref().map_or(true, |u| u.host_str() == Some("modlist.org") && u.path().starts_with("/api/")),
+                "{endpoint} -> {url:?}"
+            );
+        }
+        assert!(api.raw_url("../admin").is_err());
+    }
+
+    #[test]
+    fn slugs_are_escaped() {
+        assert_eq!(api().api_url(&["mods", "a/../b?c"]).path(), "/api/mods/a%2F..%2Fb%3Fc");
+    }
+}

@@ -16,7 +16,13 @@ Windows (PowerShell):
 irm https://modlist.org/install.ps1 | iex
 ```
 
-`MODLIST_VERSION` picks a version and `MODLIST_INSTALL_DIR` a directory. Running it again updates. From source: `cargo install --path .`
+From source with Cargo:
+
+```bash
+cargo install modlist
+```
+
+`MODLIST_VERSION` picks a version and `MODLIST_INSTALL_DIR` a directory. Run `modlist update` (or the install script again) to update prebuilt installs, or `cargo install modlist` for Cargo installs.
 
 ## Use
 
@@ -80,6 +86,7 @@ modlist download @5.9.1
 | --- | --- |
 | `MODLIST_TOKEN` | Token sent to modlist.org, and only there; wins over the one `auth login` saved |
 | `MODLIST_HOST` | Server to use instead of `https://modlist.org` (`http` for localhost only) |
+| `MODLIST_NO_UPDATE_NOTIFIER` | Turn off periodic update notices (checked and shown at most once a day) |
 | `NO_COLOR` | Turn colours off |
 
 ### Completion
@@ -108,7 +115,8 @@ src/
 ├── output.rs     # Terminal, tab-separated and JSON output
 ├── markdown.rs   # Descriptions and changelogs
 ├── style.rs      # Overlayer V5 palette (mirrors tokens.css in modlist-org)
-└── labels.rs     # Games, categories, loaders and platforms
+├── labels.rs     # Games, categories, loaders and platforms
+└── update.rs     # Self-update and periodic release notices
 ```
 
 ### Release
@@ -119,7 +127,7 @@ Set `version` in `Cargo.toml`, run `cargo check`, commit, then push a matching t
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-GitHub Actions builds every platform and publishes the release the install scripts download.
+GitHub Actions builds every platform and publishes the release the install scripts download. To publish the same version on crates.io, run `cargo publish`.
 
 ## License
 

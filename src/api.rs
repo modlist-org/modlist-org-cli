@@ -1,5 +1,6 @@
 //! The modlist.org HTTP API.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -14,7 +15,9 @@ use crate::model::{ModDetail, ModPage, OrgDetail, OrgList, User};
 
 // The server guesses an OS from the user agent, so ours names none
 const USER_AGENT: &str = concat!("modlist-cli/", env!("CARGO_PKG_VERSION"));
-const PAGE_SIZE: usize = 100;
+pub const PAGE_SIZE: usize = 100;
+pub const MAX_MOD_LIMIT: usize = 1000;
+const MAX_PAGES: usize = 20;
 
 /// A response the API refused with.
 #[derive(Debug)]
@@ -28,6 +31,9 @@ impl fmt::Display for ApiError {
         match self.status {
             StatusCode::UNAUTHORIZED => {
                 f.write_str("This needs a login. Run `modlist auth login` or set MODLIST_TOKEN.")
+            }
+            StatusCode::TOO_MANY_REQUESTS if self.message.is_empty() => {
+                f.write_str("Too many requests. Wait a moment and try again, or use a smaller --limit.")
             }
             _ if self.message.is_empty() => write!(f, "HTTP {}", self.status),
             _ => write!(f, "{} (HTTP {})", self.message, self.status.as_u16()),
@@ -50,6 +56,7 @@ pub struct ModQuery {
     pub categories: Vec<String>,
     pub sort: &'static str,
     pub limit: usize,
+    pub page: usize,
 }
 
 impl Api {
@@ -125,37 +132,66 @@ impl Api {
         serde_json::from_str(&body).context("The server sent something unexpected")
     }
 
+    fn mods_page_url(&self, query: &ModQuery, size: usize, page: usize) -> Url {
+        let mut url = self.api_url(&["mods"]);
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("sortBy", query.sort);
+            pairs.append_pair("limit", &size.to_string());
+            pairs.append_pair("page", &page.to_string());
+            if let Some(search) = &query.search {
+                pairs.append_pair("search", search);
+            }
+            if !query.games.is_empty() {
+                pairs.append_pair("game", &query.games.join(","));
+            }
+            if !query.categories.is_empty() {
+                pairs.append_pair("categories", &query.categories.join(","));
+            }
+        }
+        url
+    }
+
     /// Mods matching the query, and how many there are in total.
     pub fn mods(&self, query: &ModQuery) -> Result<ModPage> {
+        let start_page = query.page.max(1);
+        let limit = query.limit.clamp(1, MAX_MOD_LIMIT);
+        if start_page > 1 {
+            if limit > PAGE_SIZE {
+                bail!("--page can only be used with --limit up to {PAGE_SIZE}.");
+            }
+            let mut page: ModPage = self.get(self.mods_page_url(query, limit, start_page))?;
+            page.mods.truncate(limit);
+            return Ok(page);
+        }
+
         // Pages keep one size, or their offsets would not line up
-        let size = query.limit.clamp(1, PAGE_SIZE);
+        let size = limit.min(PAGE_SIZE);
         let mut result = ModPage::default();
-        for page in 1.. {
-            let mut url = self.api_url(&["mods"]);
-            {
-                let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("sortBy", query.sort);
-                pairs.append_pair("limit", &size.to_string());
-                pairs.append_pair("page", &page.to_string());
-                if let Some(search) = &query.search {
-                    pairs.append_pair("search", search);
-                }
-                if !query.games.is_empty() {
-                    pairs.append_pair("game", &query.games.join(","));
-                }
-                if !query.categories.is_empty() {
-                    pairs.append_pair("categories", &query.categories.join(","));
+        let mut seen = HashSet::new();
+        for page in 1..=MAX_PAGES {
+            let next: ModPage = self.get(self.mods_page_url(query, size, page))?;
+            let received = next.mods.len();
+            let mut added = 0;
+            for item in next.mods {
+                let key = if item.id.is_empty() { item.slug.clone() } else { item.id.clone() };
+                if key.is_empty() || seen.insert(key) {
+                    result.mods.push(item);
+                    added += 1;
                 }
             }
-            let next: ModPage = self.get(url)?;
-            let received = next.mods.len();
-            result.mods.extend(next.mods);
             result.pagination = next.pagination;
-            if received < size || result.mods.len() >= query.limit.min(result.pagination.total) {
+            if received == 0
+                || added == 0
+                || result.mods.len() >= limit
+                || (result.pagination.total > 0 && result.mods.len() >= result.pagination.total)
+                || (result.pagination.total_pages > 0 && page >= result.pagination.total_pages)
+                || (result.pagination.total == 0 && result.pagination.total_pages == 0 && received < size)
+            {
                 break;
             }
         }
-        result.mods.truncate(query.limit);
+        result.mods.truncate(limit);
         Ok(result)
     }
 

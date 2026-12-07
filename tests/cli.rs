@@ -77,6 +77,9 @@ impl Server {
             .current_dir(dir)
             .env("MODLIST_HOST", &self.url)
             .env("MODLIST_TOKEN", "secret")
+            .env("MODLIST_UPDATE_URL", &self.url)
+            .env("XDG_CACHE_HOME", dir)
+            .env("LOCALAPPDATA", dir)
             .env("NO_PROXY", "*")
             .env("LANG", "ko_KR.UTF-8")
             .output()
@@ -90,8 +93,11 @@ impl Server {
             .current_dir(dir)
             .env("MODLIST_HOST", &self.url)
             .env_remove("MODLIST_TOKEN")
+            .env("MODLIST_UPDATE_URL", &self.url)
             .env("XDG_CONFIG_HOME", dir)
             .env("APPDATA", dir)
+            .env("XDG_CACHE_HOME", dir)
+            .env("LOCALAPPDATA", dir)
             .env("NO_PROXY", "*")
             .output()
             .unwrap()
@@ -356,6 +362,329 @@ fn plain_http_is_refused_elsewhere() {
         .unwrap();
     assert_eq!(run.status.code(), Some(1));
     assert!(err(&run).contains("must use https"));
+
+    let run = Command::new(env!("CARGO_BIN_EXE_modlist"))
+        .args(["update"])
+        .env("MODLIST_UPDATE_URL", "http://example.invalid")
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("must use https"));
+}
+
+#[test]
+fn update_check_and_self_update() {
+    use sha2::{Digest, Sha256};
+
+    let (archive_name, binary_name) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => ("modlist-x86_64-unknown-linux-musl.tar.gz", "modlist"),
+        ("linux", "aarch64") => ("modlist-aarch64-unknown-linux-musl.tar.gz", "modlist"),
+        ("macos", "aarch64") => ("modlist-aarch64-apple-darwin.tar.gz", "modlist"),
+        ("macos", "x86_64") => ("modlist-x86_64-apple-darwin.tar.gz", "modlist"),
+        ("windows", "x86_64" | "aarch64") => ("modlist-x86_64-pc-windows-msvc.zip", "modlist.exe"),
+        other => panic!("Unsupported test platform: {other:?}"),
+    };
+
+    let bin_bytes = std::fs::read(env!("CARGO_BIN_EXE_modlist")).unwrap();
+    let archive_bytes: Vec<u8> = if archive_name.ends_with(".zip") {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file(binary_name, opts).unwrap();
+            writer.write_all(&bin_bytes).unwrap();
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    } else {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bin_bytes.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, binary_name, bin_bytes.as_slice()).unwrap();
+            builder.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    };
+
+    let mut digest = String::new();
+    for b in Sha256::digest(&archive_bytes) {
+        digest.push_str(&format!("{b:02x}"));
+    }
+    let valid_sums = format!("{digest}  {archive_name}\n");
+    let bad_sums = format!("{}  {archive_name}\n", "0".repeat(64));
+
+    let latest_tag = Arc::new(Mutex::new("v9.9.9".to_string()));
+    let serve_bad_sum = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tag_state, bad_sum_state) = (latest_tag.clone(), serve_bad_sum.clone());
+    let archive_name_s = archive_name.to_string();
+
+    let server = Server::start(move |request, base| {
+        let path = request.line.split(' ').nth(1).unwrap();
+        let tag = tag_state.lock().unwrap().clone();
+        if path == "/releases/latest" {
+            return (302, vec![("Location", format!("/releases/tag/{tag}"))], vec![]);
+        }
+        if path.starts_with("/releases/download/") && path.ends_with("/SHA256SUMS") {
+            let body = if bad_sum_state.load(std::sync::atomic::Ordering::SeqCst) {
+                bad_sums.as_bytes().to_vec()
+            } else {
+                valid_sums.as_bytes().to_vec()
+            };
+            return (200, vec![], body);
+        }
+        if path.starts_with("/releases/download/") && path.ends_with(&format!("/{archive_name_s}")) {
+            return (200, vec![], archive_bytes.clone());
+        }
+        site(request, base)
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let copied_exe = bin_dir.join(binary_name);
+    std::fs::copy(env!("CARGO_BIN_EXE_modlist"), &copied_exe).unwrap();
+
+    let run_copied = |args: &[&str]| {
+        Command::new(&copied_exe)
+            .args(args)
+            .current_dir(dir.path())
+            .env("MODLIST_HOST", &server.url)
+            .env("MODLIST_UPDATE_URL", &server.url)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("LOCALAPPDATA", &cache)
+            .env("NO_PROXY", "*")
+            .output()
+            .unwrap()
+    };
+
+    // Non-TTY piped command never requests /releases/latest and prints no update notice
+    let run = server.run(dir.path(), &["mod", "list"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(!server.lines().iter().any(|l| l.contains("/releases/")));
+    assert!(!err(&run).contains("available"));
+
+    // Reject invalid pinned version before making any HTTP request
+    let before = server.lines().len();
+    let run = run_copied(&["update", "bad/ver"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(server.lines().len(), before);
+
+    // `update --check` reports available update and caches state without downloading archive
+    let run = run_copied(&["update", "--check"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(out(&run).contains("A new release of modlist is available:") && out(&run).contains("v9.9.9"));
+    assert!(out(&run).contains("modlist update"), "{}", out(&run));
+    assert!(!server.lines().iter().any(|l| l.contains("/releases/download/")));
+    let state_text = std::fs::read_to_string(cache.join("modlist/update.toml")).unwrap();
+    assert!(state_text.contains("latest = \"9.9.9\""), "{state_text}");
+
+    // Cargo-managed binary suggests `cargo install` and refuses self-update unless `--force` is passed
+    let run_cargo = |args: &[&str]| {
+        Command::new(&copied_exe)
+            .args(args)
+            .current_dir(dir.path())
+            .env("CARGO_HOME", dir.path())
+            .env("MODLIST_HOST", &server.url)
+            .env("MODLIST_UPDATE_URL", &server.url)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("LOCALAPPDATA", &cache)
+            .env("NO_PROXY", "*")
+            .output()
+            .unwrap()
+    };
+    let run = run_cargo(&["update", "--check"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(out(&run).contains("cargo install modlist"), "{}", out(&run));
+
+    let before = server.lines().len();
+    let run = run_cargo(&["update"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("managed by Cargo") && err(&run).contains("cargo install modlist"), "{}", err(&run));
+    assert_eq!(server.lines().len(), before);
+
+    let run = run_cargo(&["update", "v9.9.9"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("cargo install modlist --version 9.9.9"), "{}", err(&run));
+    assert_eq!(server.lines().len(), before);
+
+    // Bad checksum fails cleanly, removes temp dir, and leaves binary untouched
+    #[cfg(unix)]
+    let orig_ino = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&copied_exe).unwrap().ino()
+    };
+    serve_bad_sum.store(true, std::sync::atomic::Ordering::SeqCst);
+    let run = run_copied(&["update"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("checksum mismatch"), "{}", err(&run));
+    assert!(
+        !std::fs::read_dir(&bin_dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".modlist-update."))
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&copied_exe).unwrap().ino(), orig_ino);
+    }
+
+    // Valid self-update replaces binary, cleans temp dir, and updates cache
+    serve_bad_sum.store(false, std::sync::atomic::Ordering::SeqCst);
+    let run = run_copied(&["update"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(err(&run).contains("Updated modlist") && err(&run).contains("v9.9.9"), "{}", err(&run));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_ne!(std::fs::metadata(&copied_exe).unwrap().ino(), orig_ino);
+    }
+    assert!(
+        !std::fs::read_dir(&bin_dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".modlist-update."))
+    );
+    let ver = Command::new(&copied_exe).arg("--version").output().unwrap();
+    assert!(ver.status.success());
+
+    // Already up to date when server reports current version
+    *latest_tag.lock().unwrap() = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let run = run_copied(&["update", "--check"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(out(&run).contains("is up to date."), "{}", out(&run));
+
+    let before = server.lines().len();
+    let run = run_copied(&["update"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(err(&run).contains("already up to date"), "{}", err(&run));
+    assert!(!server.lines()[before..].iter().any(|l| l.contains("/releases/download/")));
+
+    // `--force` reinstalls even on current version (and overrides Cargo detection)
+    let run = run_copied(&["update", "--force"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(err(&run).contains("Reinstalled"), "{}", err(&run));
+
+    let run = run_cargo(&["update", "--force"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(err(&run).contains("Reinstalled"), "{}", err(&run));
+}
+
+#[test]
+fn mod_list_pagination_and_safety() {
+    let mode = Arc::new(Mutex::new("normal"));
+    let mode_state = mode.clone();
+    let server = Server::start(move |request, base| {
+        let path = request.line.split(' ').nth(1).unwrap();
+        if !path.starts_with("/api/mods?") {
+            return site(request, base);
+        }
+        let query = path.split_once('?').map_or("", |(_, q)| q);
+        let param = |key: &str| {
+            query
+                .split('&')
+                .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.parse::<usize>().unwrap()))
+        };
+        let req_limit = param("limit").unwrap_or(30);
+        let req_page = param("page").unwrap_or(1);
+        let current_mode = *mode_state.lock().unwrap();
+        if current_mode == "rate_limit" {
+            return (429, vec![("Content-Type", "application/json".into())], b"{}".to_vec());
+        }
+        let make_item = |i: usize| {
+            format!(
+                r#"{{"_id":"id-{i}","name":"Mod {i}","slug":"mod-{i}","summary":"s","games":["adofai"],"categories":["ui"],"downloads":{i},"isApproved":true,"updatedAt":"2026-10-18T00:00:00Z"}}"#
+            )
+        };
+        let (items, total, effective_limit, total_pages) = match current_mode {
+            // Simulates a server that caps page size at 50 even when limit=100 is requested, with an overlapping item between pages
+            "capped_with_overlap" => {
+                let cap = req_limit.min(50);
+                let total = 1200usize;
+                let start = if req_page == 1 { 1 } else { (req_page - 1) * cap };
+                let items: Vec<String> = (start..start + cap).filter(|&i| i <= total).map(make_item).collect();
+                (items, total, cap, total.div_ceil(cap))
+            }
+            // Simulates a broken server that ignores `page=` and always returns page 1
+            "stuck_page" => {
+                let cap = req_limit.min(20);
+                let items: Vec<String> = (1..=cap).map(make_item).collect();
+                (items, 1000, cap, 50)
+            }
+            _ => {
+                let total = 1200usize;
+                let start = (req_page - 1) * req_limit + 1;
+                let items: Vec<String> = (start..start + req_limit).filter(|&i| i <= total).map(make_item).collect();
+                (items, total, req_limit, total.div_ceil(req_limit))
+            }
+        };
+        let body = format!(
+            r#"{{"mods":[{}],"pagination":{{"page":{req_page},"limit":{effective_limit},"total":{total},"totalPages":{total_pages}}}}}"#,
+            items.join(",")
+        );
+        (200, vec![("Content-Type", "application/json".into())], body.into_bytes())
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Limit > 1000 is refused before any HTTP request
+    let before = server.lines().len();
+    let run = server.run(dir.path(), &["mod", "list", "-L", "1001"]);
+    assert_eq!(run.status.code(), Some(2));
+    assert!(err(&run).contains("between 1 and 1000"), "{}", err(&run));
+    assert_eq!(server.lines().len(), before);
+
+    // --page > 1 with --limit > 100 is refused before any HTTP request
+    let run = server.run(dir.path(), &["mod", "list", "--page", "2", "-L", "150"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("--page can only be used with --limit up to 100"), "{}", err(&run));
+    assert_eq!(server.lines().len(), before);
+
+    // --page 2 fetches a single page directly (items 31..=60)
+    let run = server.run(dir.path(), &["mod", "list", "--page", "2"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let text = out(&run);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 30);
+    assert!(lines[0].starts_with("mod-31\t"), "{}", lines[0]);
+    assert!(lines[29].starts_with("mod-60\t"), "{}", lines[29]);
+    assert_eq!(server.lines().len(), before + 1);
+    assert!(server.lines().last().unwrap().contains("limit=30&page=2"));
+
+    // Multi-page fetch handles server page-size caps below 100 and deduplicates overlapping items
+    *mode.lock().unwrap() = "capped_with_overlap";
+    let before = server.lines().len();
+    let run = server.run(dir.path(), &["mod", "list", "-L", "120"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let text = out(&run);
+    let slugs: Vec<&str> = text.lines().map(|l| l.split('\t').next().unwrap()).collect();
+    assert_eq!(slugs.len(), 120);
+    assert_eq!(slugs[0], "mod-1");
+    assert_eq!(slugs[119], "mod-120");
+    let unique: std::collections::HashSet<_> = slugs.iter().copied().collect();
+    assert_eq!(unique.len(), 120, "duplicates must be removed");
+    assert_eq!(server.lines().len() - before, 3);
+
+    // Broken server repeating page 1 terminates cleanly without looping forever
+    *mode.lock().unwrap() = "stuck_page";
+    let before = server.lines().len();
+    let run = server.run(dir.path(), &["mod", "list", "-L", "200"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert_eq!(out(&run).lines().count(), 20);
+    assert_eq!(server.lines().len() - before, 2);
+
+    // HTTP 429 reports a clear rate-limit error
+    *mode.lock().unwrap() = "rate_limit";
+    let run = server.run(dir.path(), &["mod", "list"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(err(&run).contains("Too many requests"), "{}", err(&run));
 }
 
 #[test]

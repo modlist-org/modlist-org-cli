@@ -9,6 +9,7 @@ mod model;
 mod output;
 mod style;
 mod target;
+mod update;
 
 use std::process::ExitCode;
 
@@ -25,8 +26,13 @@ const EXIT_ERROR: u8 = 1;
 const EXIT_LOGIN_NEEDED: u8 = 4;
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let cli = Cli::parse();
+    let notifier = update::Notifier::start(&cli.command);
+    match run(cli) {
+        Ok(()) => {
+            notifier.finish();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             output::note(&format!("{} {error:#}", bold_tone(Tone::Danger, "error:")));
             let login_needed = error.downcast_ref::<ApiError>().is_some_and(|e| e.status == StatusCode::UNAUTHORIZED);
@@ -54,6 +60,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Org(OrgCommand::View(args)) => commands::orgs::view(&Api::new()?, &args),
         Command::Browse(args) => commands::browse::browse(&Api::new()?, &args),
         Command::Api(args) => commands::api::request(&Api::new()?, &args),
+        Command::Update(args) => commands::update::update(&args),
         Command::Completion { shell } => {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "modlist", &mut script);

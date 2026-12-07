@@ -5,6 +5,7 @@ use clap::builder::{PossibleValuesParser, Styles, styling::Style};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
+use crate::api::MAX_MOD_LIMIT;
 use crate::labels::{CATEGORIES, GAMES, LOADERS, PLATFORMS};
 use crate::style::Tone;
 
@@ -30,9 +31,10 @@ pub struct Cli {
 
 const ENVIRONMENT: &str = "\
 Environment:
-  MODLIST_TOKEN  Token sent to modlist.org, instead of the one `auth login` saved
-  MODLIST_HOST   Server to use instead of https://modlist.org
-  NO_COLOR       Turn colours off
+  MODLIST_TOKEN               Token sent to modlist.org, instead of the one `auth login` saved
+  MODLIST_HOST                Server to use instead of https://modlist.org
+  MODLIST_NO_UPDATE_NOTIFIER  Turn off periodic update notices
+  NO_COLOR                    Turn colours off
 
 A .modlist.toml with `mod = \"slug\"` names the mod for commands run below it.";
 
@@ -58,6 +60,8 @@ pub enum Command {
     Browse(BrowseArgs),
     /// Make a raw request to the modlist.org API
     Api(ApiArgs),
+    /// Update modlist to a newer release
+    Update(UpdateArgs),
     /// Print a shell completion script
     Completion { shell: Shell },
 }
@@ -197,9 +201,12 @@ pub struct ModListArgs {
     /// Order; featured mods always come first
     #[arg(short, long, value_enum, default_value_t = Sort::Downloads)]
     pub sort: Sort,
-    /// Most mods to show
-    #[arg(short = 'L', long, default_value_t = 30, value_parser = parse_limit)]
+    /// Most mods to show (1..=1000)
+    #[arg(short = 'L', long, default_value_t = 30, value_parser = parse_mod_limit)]
     pub limit: usize,
+    /// Page to show (works with --limit up to 100)
+    #[arg(short, long, default_value_t = 1, value_parser = parse_limit)]
+    pub page: usize,
     #[command(flatten)]
     pub json: JsonArgs,
 }
@@ -208,6 +215,13 @@ fn parse_limit(text: &str) -> Result<usize, String> {
     match text.parse() {
         Ok(limit) if limit > 0 => Ok(limit),
         _ => Err("must be a number above 0".into()),
+    }
+}
+
+fn parse_mod_limit(text: &str) -> Result<usize, String> {
+    match text.parse() {
+        Ok(limit) if (1..=MAX_MOD_LIMIT).contains(&limit) => Ok(limit),
+        _ => Err(format!("must be a number between 1 and {MAX_MOD_LIMIT}")),
     }
 }
 
@@ -357,6 +371,18 @@ pub struct ApiArgs {
     /// Filter the response with a jq expression
     #[arg(short = 'q', long)]
     pub jq: Option<String>,
+}
+
+#[derive(Args)]
+pub struct UpdateArgs {
+    /// Version to install, such as 0.3.0 [default: the latest]
+    pub version: Option<String>,
+    /// Only check if a newer release is available
+    #[arg(long, conflicts_with = "force")]
+    pub check: bool,
+    /// Reinstall even if already on this version
+    #[arg(short, long)]
+    pub force: bool,
 }
 
 #[derive(Args)]

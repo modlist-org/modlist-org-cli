@@ -1,12 +1,24 @@
 [package]
-name = "modlist-org-cli"
-version = "0.2.0"
+name = "modlist"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "modlist.org on the command line"
+homepage = "https://modlist.org"
 repository = "https://github.com/modlist-org/modlist-org-cli"
+readme = "README.md"
 license = "GPL-3.0-only"
-publish = false
+keywords = ["modlist", "mods", "cli"]
+categories = ["command-line-utilities"]
+exclude = [
+    ".editorconfig",
+    ".gitattributes",
+    ".github/",
+    "install.ps1",
+    "install.sh",
+    "rustfmt.toml",
+    "scripts/",
+]
 
 [[bin]]
 name = "modlist"
@@ -18,17 +30,22 @@ anstyle = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
+flate2 = "1"
 jaq-core = "3"
 jaq-json = "2"
 jaq-std = "3"
 open = "5"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "http2", "rustls-tls-webpki-roots"] }
+self-replace = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 terminal_size = "0.4"
 toml = "1"
 unicode-width = "0.2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 lto = "thin"

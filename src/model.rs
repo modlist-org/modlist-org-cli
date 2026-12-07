@@ -14,9 +14,12 @@ pub struct ModPage {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Pagination {
+    pub page: usize,
+    pub limit: usize,
     pub total: usize,
+    pub total_pages: usize,
 }
 
 #[derive(Deserialize)]

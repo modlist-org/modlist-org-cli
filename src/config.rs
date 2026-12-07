@@ -8,19 +8,31 @@ use reqwest::Url;
 use serde::Deserialize;
 
 const DEFAULT_HOST: &str = "https://modlist.org";
+pub const DEFAULT_REPO_URL: &str = "https://github.com/modlist-org/modlist-org-cli";
 const PROJECT_FILE: &str = ".modlist.toml";
 
 pub fn host() -> Result<Url> {
     let raw = std::env::var("MODLIST_HOST").unwrap_or_default();
-    parse_host(if raw.is_empty() { DEFAULT_HOST } else { &raw })
+    parse_url("MODLIST_HOST", if raw.is_empty() { DEFAULT_HOST } else { &raw })
 }
 
-fn parse_host(raw: &str) -> Result<Url> {
-    let url = Url::parse(raw).with_context(|| format!("MODLIST_HOST is not a URL: {raw}"))?;
-    // The token travels with every request, so plain HTTP is for local servers only
+pub fn update_repo_url() -> Result<Url> {
+    let raw = std::env::var("MODLIST_UPDATE_URL").unwrap_or_default();
+    parse_update_url(&raw)
+}
+
+fn parse_update_url(raw: &str) -> Result<Url> {
+    let trimmed = raw.trim();
+    let target = if trimmed.is_empty() { DEFAULT_REPO_URL } else { trimmed.trim_end_matches('/') };
+    parse_url("MODLIST_UPDATE_URL", target)
+}
+
+fn parse_url(var: &str, raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).with_context(|| format!("{var} is not a URL: {raw}"))?;
+    // Tokens and self-updates only go over TLS, so plain HTTP is for local servers only
     let is_local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     if url.scheme() != "https" && !(url.scheme() == "http" && is_local) {
-        bail!("MODLIST_HOST must use https (http is only allowed for localhost): {raw}");
+        bail!("{var} must use https (http is only allowed for localhost): {raw}");
     }
     Ok(url)
 }
@@ -65,14 +77,26 @@ fn host_key(host: &Url) -> String {
     host.origin().ascii_serialization()
 }
 
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
 pub fn tokens_path() -> Result<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
-        var("APPDATA")
+        env_path("APPDATA")
     } else {
-        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|home| home.join(".config")))
+        env_path("XDG_CONFIG_HOME").or_else(|| env_path("HOME").map(|home| home.join(".config")))
     };
     Ok(base.context("Cannot find a config directory (set HOME)")?.join("modlist").join("tokens.toml"))
+}
+
+pub fn cache_dir() -> Result<PathBuf> {
+    let base = if cfg!(windows) {
+        env_path("LOCALAPPDATA").or_else(|| env_path("APPDATA"))
+    } else {
+        env_path("XDG_CACHE_HOME").or_else(|| env_path("HOME").map(|home| home.join(".cache")))
+    };
+    Ok(base.context("Cannot find a cache directory (set HOME)")?.join("modlist"))
 }
 
 /// `.modlist.toml`, kept beside a mod's source.
@@ -108,12 +132,25 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert!(parse_host("https://modlist.org").is_ok());
-        assert!(parse_host("http://localhost:3000").is_ok());
-        assert!(parse_host("http://127.0.0.1:8080").is_ok());
-        assert!(parse_host("http://modlist.org").is_err());
-        assert!(parse_host("http://localhost.example.com").is_err());
-        assert!(parse_host("modlist.org").is_err());
+        assert!(parse_url("MODLIST_HOST", "https://modlist.org").is_ok());
+        assert!(parse_url("MODLIST_HOST", "http://localhost:3000").is_ok());
+        assert!(parse_url("MODLIST_HOST", "http://127.0.0.1:8080").is_ok());
+        assert!(parse_url("MODLIST_HOST", "http://modlist.org").is_err());
+        assert!(parse_url("MODLIST_HOST", "http://localhost.example.com").is_err());
+        assert!(parse_url("MODLIST_HOST", "modlist.org").is_err());
+    }
+
+    #[test]
+    fn update_repo_urls() {
+        assert_eq!(parse_update_url("").unwrap().as_str(), DEFAULT_REPO_URL);
+        assert_eq!(parse_update_url("  ").unwrap().as_str(), DEFAULT_REPO_URL);
+        assert_eq!(
+            parse_update_url("https://github.com/modlist-org/modlist-org-cli/").unwrap().as_str(),
+            DEFAULT_REPO_URL
+        );
+        assert_eq!(parse_update_url("http://127.0.0.1:8080/").unwrap().as_str(), "http://127.0.0.1:8080/");
+        assert!(parse_update_url("http://example.com").is_err());
+        assert!(parse_update_url("not a url").is_err());
     }
 
     #[test]

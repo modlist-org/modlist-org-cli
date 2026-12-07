@@ -1,7 +1,7 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use crate::api::{Api, ModQuery};
+use crate::api::{Api, ModQuery, PAGE_SIZE};
 use crate::cli::{ModCreateArgs, ModListArgs, ModViewArgs};
 use crate::commands::browse::open;
 use crate::commands::versions;
@@ -18,12 +18,16 @@ const MAX_TAGS: usize = 3;
 
 pub fn list(api: &Api, args: &ModListArgs) -> Result<()> {
     args.json.check(Mod::FIELDS)?;
+    if args.page > 1 && args.limit > PAGE_SIZE {
+        bail!("--page can only be used with --limit up to {PAGE_SIZE}.");
+    }
     let page = api.mods(&ModQuery {
         search: Some(args.query.join(" ")).filter(|q| !q.trim().is_empty()),
         games: args.game.clone(),
         categories: args.category.clone(),
         sort: args.sort.api_value(),
         limit: args.limit,
+        page: args.page,
     })?;
     if args.json.wanted() {
         return print_json(&args.json, Mod::FIELDS, Value::Array(page.mods.iter().map(Json::json).collect()));
@@ -32,16 +36,47 @@ pub fn list(api: &Api, args: &ModListArgs) -> Result<()> {
         return print(&page.mods.iter().map(line).collect::<String>());
     }
     if page.mods.is_empty() {
-        note("No mods found.");
+        if args.page > 1 && page.pagination.total > 0 {
+            note(&format!(
+                "No mods on page {} ({} mods total).",
+                args.page,
+                group_digits(page.pagination.total as u64)
+            ));
+        } else {
+            note("No mods found.");
+        }
         return Ok(());
     }
-    let (shown, total) = (page.mods.len(), page.pagination.total);
-    let count = match (shown, total) {
-        (1, 1) => "1 mod".to_string(),
-        _ if shown < total => format!("{shown} of {total} mods"),
-        _ => format!("{shown} mods"),
+    let shown = page.mods.len();
+    let page_size = if page.pagination.limit > 0 { page.pagination.limit } else { args.limit };
+    let start = (args.page - 1) * page_size + 1;
+    let end = start + shown - 1;
+    let total = page.pagination.total.max(end);
+    let count = match (args.page, shown, total) {
+        (1, 1, 1) => "1 mod".to_string(),
+        (1, s, t) if s == t => format!("{} mods", group_digits(t as u64)),
+        (1, _, t) => {
+            format!("{}–{} of {} mods", group_digits(start as u64), group_digits(end as u64), group_digits(t as u64))
+        }
+        (p, _, t) => {
+            format!(
+                "{}–{} of {} mods (page {p})",
+                group_digits(start as u64),
+                group_digits(end as u64),
+                group_digits(t as u64)
+            )
+        }
     };
-    print(&format!("{}\n{}", muted(&count), index(&page.mods)))
+    let mut out = format!("{}\n{}", muted(&count), index(&page.mods));
+    if end < total {
+        let next_hint = if args.limit <= PAGE_SIZE {
+            format!("Run with `--page {}` for more, or filter with a search query, `-g`, or `-c`.", args.page + 1)
+        } else {
+            "Filter with a search query, `-g`, or `-c`, or browse pages with `-L 100 --page 2`.".to_string()
+        };
+        out.push_str(&format!("{}\n", muted(&next_hint)));
+    }
+    print(&out)
 }
 
 fn line(item: &Mod) -> String {

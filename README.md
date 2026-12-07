@@ -22,7 +22,7 @@ From source with Cargo:
 cargo install modlist
 ```
 
-`MODLIST_VERSION` picks a version and `MODLIST_INSTALL_DIR` a directory. Run `modlist update` (or the install script again) to update prebuilt installs, or `cargo install modlist` for Cargo installs.
+`MODLIST_VERSION` picks a version and `MODLIST_INSTALL_DIR` a directory. Run `modlist update` to update prebuilt installs, or `cargo install modlist` for Cargo installs.
 
 ## Use
 

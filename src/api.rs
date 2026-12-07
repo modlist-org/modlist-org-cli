@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::config;
-use crate::model::{ModDetail, ModPage, OrgDetail, OrgList};
+use crate::model::{ModDetail, ModPage, OrgDetail, OrgList, User};
 
 // The server guesses an OS from the user agent, so ours names none
 const USER_AGENT: &str = concat!("modlist-cli/", env!("CARGO_PKG_VERSION"));
@@ -26,7 +26,9 @@ pub struct ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.status {
-            StatusCode::UNAUTHORIZED => f.write_str("This needs a login. Set MODLIST_TOKEN."),
+            StatusCode::UNAUTHORIZED => {
+                f.write_str("This needs a login. Run `modlist auth login` or set MODLIST_TOKEN.")
+            }
             _ if self.message.is_empty() => write!(f, "HTTP {}", self.status),
             _ => write!(f, "{} (HTTP {})", self.message, self.status.as_u16()),
         }
@@ -56,10 +58,25 @@ impl Api {
             .user_agent(USER_AGENT)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
+            // Servers drop idle connections; `auth login` polls every 5 seconds, so never reuse one that old
+            .pool_idle_timeout(Duration::from_secs(2))
             // The only redirect is a download's, and its target must not be fetched with our token
             .redirect(redirect::Policy::none())
             .build()?;
-        Ok(Self { client, host: config::host()?, token: config::token() })
+        let host = config::host()?;
+        Ok(Self { client, token: config::token(&host), host })
+    }
+
+    pub fn host(&self) -> &Url {
+        &self.host
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub fn with_token(self, token: String) -> Self {
+        Self { token: Some(token), ..self }
     }
 
     /// A page of the site, such as `["mods", slug]`.
@@ -140,6 +157,28 @@ impl Api {
         }
         result.mods.truncate(query.limit);
         Ok(result)
+    }
+
+    /// Send JSON to `/api/{segments}` with POST.
+    pub fn post(&self, segments: &[&str], body: &Value) -> Result<Value> {
+        let response = check(self.send(self.request(Method::POST, self.api_url(segments)).json(body))?)?;
+        response.json().context("The server sent something unexpected")
+    }
+
+    /// The same, with a refusal returned as it is: the device login reads its own error codes.
+    pub fn post_unchecked(&self, segments: &[&str], body: &Value) -> Result<Value> {
+        let response = self.send(self.request(Method::POST, self.api_url(segments)).json(body))?;
+        response.json().context("The server sent something unexpected")
+    }
+
+    /// The user the token belongs to.
+    pub fn me(&self) -> Result<User> {
+        #[derive(serde::Deserialize)]
+        struct Me {
+            user: Option<User>,
+        }
+        let me: Me = self.get(self.api_url(&["auth", "me"]))?;
+        me.user.ok_or_else(|| ApiError { status: StatusCode::UNAUTHORIZED, message: String::new() }.into())
     }
 
     pub fn mod_detail(&self, slug: &str) -> Result<ModDetail> {

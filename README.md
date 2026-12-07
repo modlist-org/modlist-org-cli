@@ -33,6 +33,22 @@ modlist browse quartz
 
 A mod is named by its slug or its modlist.org URL. `slug@version` picks a version; without one it is the latest of the default branch.
 
+### Publish
+
+```bash
+modlist auth login
+modlist version create quartz@2.2.0 --branch main \
+  --file melonloader,windows=https://github.com/me/quartz/releases/download/v2.2.0/Quartz-ML.zip \
+  --file umm=https://github.com/me/quartz/releases/download/v2.2.0/Quartz-UMM.zip \
+  --changelog-file CHANGELOG.md
+modlist mod create quartz@1.0.0 --name Quartz --summary "Key viewer" -g adofai -c ui \
+  --file https://github.com/me/quartz/releases/download/v1.0.0/Quartz.zip
+```
+
+`auth login` shows a code to approve at modlist.org/device and saves the token for 90 days. modlist.org stores links, not files: a `--file` is a download link, prefixed with what it is for (a loader, an OS or a game version). Mods and versions from creators who are not verified wait for a moderator.
+
+In CI, set `MODLIST_TOKEN` to what `modlist auth token` prints.
+
 ### Scripts
 
 Piped output is tab-separated, one item per line. `--json` takes the fields to print, and `--jq` filters them:
@@ -62,7 +78,7 @@ modlist download @5.9.1
 
 | Variable | |
 | --- | --- |
-| `MODLIST_TOKEN` | Token sent to modlist.org, and only there |
+| `MODLIST_TOKEN` | Token sent to modlist.org, and only there; wins over the one `auth login` saved |
 | `MODLIST_HOST` | Server to use instead of `https://modlist.org` (`http` for localhost only) |
 | `NO_COLOR` | Turn colours off |
 
@@ -85,6 +101,7 @@ src/
 ├── cli.rs        # Arguments
 ├── commands/     # One file per command group
 ├── api.rs        # HTTP API client
+├── config.rs     # Host, saved tokens and .modlist.toml
 ├── model.rs      # API shapes and --json fields
 ├── target.rs     # slug@version, URLs and .modlist.toml
 ├── files.rs      # Picking a file (mirrors the server) and naming it

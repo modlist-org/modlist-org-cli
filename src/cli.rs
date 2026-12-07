@@ -30,7 +30,7 @@ pub struct Cli {
 
 const ENVIRONMENT: &str = "\
 Environment:
-  MODLIST_TOKEN  Token sent to modlist.org
+  MODLIST_TOKEN  Token sent to modlist.org, instead of the one `auth login` saved
   MODLIST_HOST   Server to use instead of https://modlist.org
   NO_COLOR       Turn colours off
 
@@ -47,6 +47,9 @@ pub enum Command {
     /// List and view organizations
     #[command(subcommand)]
     Org(OrgCommand),
+    /// Log in to modlist.org, and out again
+    #[command(subcommand)]
+    Auth(AuthCommand),
     /// Search mods (short for `mod list`)
     Search(ModListArgs),
     /// Download a mod (short for `version download`)
@@ -66,6 +69,8 @@ pub enum ModCommand {
     List(ModListArgs),
     /// Show a mod
     View(ModViewArgs),
+    /// Submit a new mod with its first version
+    Create(Box<ModCreateArgs>),
 }
 
 #[derive(Subcommand)]
@@ -77,6 +82,97 @@ pub enum VersionCommand {
     View(VersionViewArgs),
     /// Download a version's file
     Download(DownloadArgs),
+    /// Publish a new version
+    Create(VersionCreateArgs),
+}
+
+#[derive(Subcommand)]
+pub enum AuthCommand {
+    /// Log in with your browser and save the token
+    Login,
+    /// Forget the saved token
+    Logout,
+    /// Show who you are logged in as
+    Status,
+    /// Print the token, for MODLIST_TOKEN on another machine
+    Token,
+}
+
+const FILE_HELP: &str = "\
+A --file is a download link. Prefix it with what it is for, separated by commas:
+a loader (melonloader, umm, bepinex), an OS (windows, macos, linux) or a game version.
+
+Examples:
+  modlist version create quartz@2.2.0 -f https://example.com/Quartz.zip
+  modlist version create @2.2.0 -f melonloader,windows=https://example.com/Quartz-ML.zip \\
+      -f umm=https://example.com/Quartz-UMM.zip --changelog-file CHANGELOG.md";
+
+#[derive(Args)]
+#[command(after_help = FILE_HELP)]
+pub struct VersionCreateArgs {
+    /// Slug or URL with the new version: MOD@VERSION; `@VERSION` uses the mod in .modlist.toml
+    #[arg(value_name = "MOD@VERSION")]
+    pub target: String,
+    #[command(flatten)]
+    pub branch: BranchArgs,
+    #[command(flatten)]
+    pub release: ReleaseArgs,
+}
+
+#[derive(Args)]
+#[command(after_help = FILE_HELP)]
+pub struct ModCreateArgs {
+    /// Slug and first version: SLUG@VERSION
+    #[arg(value_name = "SLUG@VERSION")]
+    pub target: String,
+    /// Display name
+    #[arg(short, long)]
+    pub name: String,
+    /// One line about the mod
+    #[arg(short, long)]
+    pub summary: String,
+    /// Description in Markdown
+    #[arg(short, long, conflicts_with = "description_file")]
+    pub description: Option<String>,
+    /// Read the description from a file; `-` reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub description_file: Option<std::path::PathBuf>,
+    /// Game it is for (repeatable)
+    #[arg(short, long, required = true, value_delimiter = ',', value_parser = PossibleValuesParser::new(GAMES))]
+    pub game: Vec<String>,
+    /// Category (repeatable)
+    #[arg(short, long, required = true, value_delimiter = ',', value_parser = PossibleValuesParser::new(CATEGORIES))]
+    pub category: Vec<String>,
+    /// Organization to publish under, by slug; you must be a member
+    #[arg(long)]
+    pub org: Option<String>,
+    /// Link to the source code
+    #[arg(long, value_name = "URL")]
+    pub source_url: Option<String>,
+    /// Link to a community, such as a Discord server
+    #[arg(long, value_name = "URL")]
+    pub community_url: Option<String>,
+    /// Put the first version in a beta branch
+    #[arg(long)]
+    pub beta: bool,
+    #[command(flatten)]
+    pub release: ReleaseArgs,
+}
+
+#[derive(Args)]
+pub struct ReleaseArgs {
+    /// Download link: [FOR,…=]URL (repeatable)
+    #[arg(short, long = "file", value_name = "[FOR=]URL", required = true)]
+    pub files: Vec<String>,
+    /// Changelog in Markdown
+    #[arg(short = 'm', long, conflicts_with = "changelog_file")]
+    pub changelog: Option<String>,
+    /// Read the changelog from a file; `-` reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub changelog_file: Option<std::path::PathBuf>,
+    /// Game version for the files that name none
+    #[arg(long)]
+    pub game_version: Option<String>,
 }
 
 #[derive(Subcommand)]

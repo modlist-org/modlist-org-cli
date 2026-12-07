@@ -17,7 +17,7 @@ use clap::{CommandFactory, Parser};
 use reqwest::StatusCode;
 
 use api::{Api, ApiError};
-use cli::{Cli, Command, ModCommand, OrgCommand, VersionCommand};
+use cli::{AuthCommand, Cli, Command, ModCommand, OrgCommand, VersionCommand};
 use style::{Tone, bold_tone};
 
 // Same as gh
@@ -39,6 +39,12 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Mod(ModCommand::List(args)) | Command::Search(args) => commands::mods::list(&Api::new()?, &args),
         Command::Mod(ModCommand::View(args)) => commands::mods::view(&Api::new()?, &args),
+        Command::Mod(ModCommand::Create(args)) => commands::mods::create(&Api::new()?, &args),
+        Command::Version(VersionCommand::Create(args)) => commands::versions::create(&Api::new()?, &args),
+        Command::Auth(AuthCommand::Login) => commands::auth::login(&Api::new()?),
+        Command::Auth(AuthCommand::Logout) => commands::auth::logout(&Api::new()?),
+        Command::Auth(AuthCommand::Status) => commands::auth::status(&Api::new()?),
+        Command::Auth(AuthCommand::Token) => commands::auth::token(&Api::new()?),
         Command::Version(VersionCommand::List(args)) => commands::versions::list(&Api::new()?, &args),
         Command::Version(VersionCommand::View(args)) => commands::versions::view(&Api::new()?, &args),
         Command::Version(VersionCommand::Download(args)) | Command::Download(args) => {

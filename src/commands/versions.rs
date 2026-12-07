@@ -1,14 +1,18 @@
-use anyhow::Result;
-use serde_json::Value;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Map, Value};
 
 use crate::api::Api;
-use crate::cli::{VersionListArgs, VersionViewArgs};
+use crate::cli::{ReleaseArgs, VersionCreateArgs, VersionListArgs, VersionViewArgs};
+use crate::commands::api::read_input;
 use crate::commands::mods::{date, numbered};
 use crate::files;
+use crate::labels::{LOADERS, PLATFORMS};
 use crate::markdown;
 use crate::model::{Mod, VERSION_FIELDS, Version};
 use crate::output::{is_terminal, note, print, print_json, tsv};
-use crate::style::{Tone, accent, bold, clean, clean_line, edges, hairline, muted, tone};
+use crate::style::{Tone, accent, bold, bold_tone, clean, clean_line, edges, hairline, muted, tone};
 use crate::target::Target;
 
 pub fn list(api: &Api, args: &VersionListArgs) -> Result<()> {
@@ -68,6 +72,81 @@ pub fn view(api: &Api, args: &VersionViewArgs) -> Result<()> {
     print(&out)
 }
 
+pub fn create(api: &Api, args: &VersionCreateArgs) -> Result<()> {
+    let target = Target::resolve(Some(&args.target))?;
+    let version = target.version.as_deref().context("Which version? Pass MOD@VERSION, such as quartz@1.2.0.")?;
+    let mut body = release_body(&args.release, version)?;
+    let item = api.mod_detail(&target.slug)?.item;
+    let branch_id = target.branch_id(&item, &args.branch)?.unwrap_or(&item.default_branch_id);
+    body.insert("branchId".into(), branch_id.into());
+    let saved = api.post(&["mods", &item.slug, "versions"], &Value::Object(body))?;
+    let branch = item.branch(branch_id).map_or("", |b| &b.name);
+    let what = format!("{} {} in {}", clean_line(&item.name), numbered(version), clean_line(branch));
+    published(api, &item.slug, &what, saved["version"]["isApproved"].as_bool().unwrap_or(false))
+}
+
+/// The version fields that both `version create` and `mod create` send.
+pub fn release_body(release: &ReleaseArgs, version: &str) -> Result<Map<String, Value>> {
+    let files = release.files.iter().map(|spec| file_json(spec)).collect::<Result<Vec<_>>>()?;
+    let mut body = Map::new();
+    body.insert("version".into(), version.into());
+    body.insert("files".into(), files.into());
+    if let Some(changelog) = read_text(release.changelog.as_deref(), release.changelog_file.as_deref())? {
+        body.insert("changelog".into(), changelog.into());
+    }
+    if let Some(game_version) = &release.game_version {
+        body.insert("gameVersion".into(), game_version.as_str().into());
+    }
+    Ok(body)
+}
+
+/// `[FOR,…=]URL`, where each FOR is a loader, an OS or else a game version.
+fn file_json(spec: &str) -> Result<Value> {
+    let (labels, url) = match spec.split_once('=') {
+        Some((labels, url)) if !labels.contains("://") => (labels, url.trim()),
+        _ => ("", spec.trim()),
+    };
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        bail!("--file takes a download link (https://…), not \"{url}\". modlist.org does not host files.");
+    }
+    let mut file = Map::new();
+    file.insert("url".into(), url.into());
+    for label in labels.split(',').map(str::trim).filter(|l| !l.is_empty()) {
+        let lower = label.to_ascii_lowercase();
+        let (key, value, name) = if LOADERS.contains(&lower.as_str()) {
+            ("loader", lower, "loader")
+        } else if PLATFORMS.contains(&lower.as_str()) {
+            ("platform", lower, "OS")
+        } else {
+            ("gameVersion", label.to_string(), "game version")
+        };
+        if file.insert(key.into(), value.into()).is_some() {
+            bail!("--file names more than one {name}: {spec}");
+        }
+    }
+    Ok(Value::Object(file))
+}
+
+pub fn read_text(text: Option<&str>, file: Option<&Path>) -> Result<Option<String>> {
+    match (text, file) {
+        (Some(text), _) => Ok(Some(text.to_string())),
+        (None, Some(path)) => String::from_utf8(read_input(path)?)
+            .map(Some)
+            .with_context(|| format!("{} is not UTF-8 text", path.display())),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Say where the submission went; the address goes to stdout for scripts.
+pub fn published(api: &Api, slug: &str, what: &str, approved: bool) -> Result<()> {
+    if approved {
+        note(&format!("{} {what}", bold_tone(Tone::Success, "Published")));
+    } else {
+        note(&format!("{} {what}. A moderator reviews it before it goes live.", bold_tone(Tone::Warning, "Submitted")));
+    }
+    print(&format!("{}\n", api.site_url(&["mods", slug])))
+}
+
 /// Number and branch on the left, the day on the right.
 fn heading(item: &Mod, version: &Version) -> String {
     let number = numbered(&version.version);
@@ -117,4 +196,24 @@ fn plain(item: &Mod, version: &Version) -> String {
     out.push_str(&clean(&version.changelog));
     out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn file_specs() {
+        let file = |spec| file_json(spec).ok();
+        assert_eq!(file("https://x.io/a.zip?b=c"), Some(json!({ "url": "https://x.io/a.zip?b=c" })));
+        assert_eq!(
+            file("UMM, windows ,r128=https://x.io/a.zip"),
+            Some(json!({ "url": "https://x.io/a.zip", "loader": "umm", "platform": "windows", "gameVersion": "r128" }))
+        );
+        assert_eq!(file("bepinex=http://x.io/a=b"), Some(json!({ "url": "http://x.io/a=b", "loader": "bepinex" })));
+        assert_eq!(file("umm,bepinex=https://x.io/a.zip"), None);
+        assert_eq!(file("./Quartz.zip"), None);
+        assert_eq!(file("umm=Quartz.zip"), None);
+    }
 }

@@ -83,6 +83,20 @@ impl Server {
             .unwrap()
     }
 
+    /// Without MODLIST_TOKEN, so the token `auth login` saves in `dir` is used.
+    fn run_saved(&self, dir: &Path, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_modlist"))
+            .args(args)
+            .current_dir(dir)
+            .env("MODLIST_HOST", &self.url)
+            .env_remove("MODLIST_TOKEN")
+            .env("XDG_CONFIG_HOME", dir)
+            .env("APPDATA", dir)
+            .env("NO_PROXY", "*")
+            .output()
+            .unwrap()
+    }
+
     fn lines(&self) -> Vec<String> {
         self.seen.lock().unwrap().iter().map(|r| r.line.clone()).collect()
     }
@@ -262,6 +276,75 @@ fn raw_api() {
     assert!(out(&run).contains("\"statusCode\":404") && err(&run).contains("Mod not found. (HTTP 404)"));
     assert_eq!(server.run(dir.path(), &["api", "mods/denied"]).status.code(), Some(4));
     assert!(err(&server.run(dir.path(), &["api", "../x"])).contains("must stay under"));
+}
+
+#[test]
+fn login_then_publish() {
+    let polls = std::sync::atomic::AtomicUsize::new(0);
+    let server = Server::start(move |request, base| {
+        let path = request.line.split(' ').nth(1).unwrap();
+        let json =
+            |status, body: String| (status, vec![("Content-Type", "application/json".into())], body.into_bytes());
+        let logged_in = request.authorization.as_deref() == Some("Bearer tok");
+        match path {
+            "/api/auth/device/code" => json(
+                200,
+                format!(
+                    r#"{{"device_code":"dc","user_code":"BCDF-GHJK","verification_uri":"{base}/device",
+                    "verification_uri_complete":"{base}/device?code=BCDF-GHJK","expires_in":900,"interval":1}}"#
+                ),
+            ),
+            "/api/auth/device/token" if !request.body.contains("\"dc\"") => {
+                json(400, r#"{"error":"invalid_request"}"#.into())
+            }
+            "/api/auth/device/token" if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+                json(400, r#"{"error":"authorization_pending"}"#.into())
+            }
+            "/api/auth/device/token" => json(200, r#"{"access_token":"tok","token_type":"Bearer"}"#.into()),
+            "/api/auth/me" if logged_in => {
+                json(200, r#"{"user":{"id":"u","username":"sq","globalName":"Square"}}"#.into())
+            }
+            "/api/auth/me" => json(200, r#"{"user":null}"#.into()),
+            "/api/mods/quartz/versions" if logged_in => {
+                json(200, r#"{"success":true,"version":{"isApproved":false}}"#.into())
+            }
+            _ => site(request, base),
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+
+    let run = server.run_saved(dir.path(), &["auth", "login"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(err(&run).contains("BCDF-GHJK") && err(&run).contains("as Square"), "{}", err(&run));
+    let saved = dir.path().join("modlist/tokens.toml");
+    assert!(std::fs::read_to_string(&saved).unwrap().contains(&format!("\"{}\" = \"tok\"", server.url)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert!(out(&server.run_saved(dir.path(), &["auth", "status"])).contains("as Square (@sq)"));
+
+    let args = ["version", "create", "quartz@2.2.0", "-b", "alpha", "-f", "umm=https://x.io/a.zip", "-m", "Fixes"];
+    let run = server.run_saved(dir.path(), &args);
+    assert!(run.status.success(), "{}", err(&run));
+    assert_eq!(out(&run), format!("{}/mods/quartz\n", server.url));
+    assert!(err(&run).contains("Submitted"));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "version": "2.2.0", "files": [{ "url": "https://x.io/a.zip", "loader": "umm" }],
+            "changelog": "Fixes", "branchId": "b" })
+    );
+
+    let before = server.lines().len();
+    let run = server.run_saved(dir.path(), &["version", "create", "quartz@2.3", "-f", "./a.zip"]);
+    assert!(err(&run).contains("does not host files"));
+    assert_eq!(server.lines().len(), before, "a bad file is refused before any request");
+
+    assert!(server.run_saved(dir.path(), &["auth", "logout"]).status.success());
+    assert_eq!(server.run_saved(dir.path(), &["auth", "status"]).status.code(), Some(4));
 }
 
 #[test]

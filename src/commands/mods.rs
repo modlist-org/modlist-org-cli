@@ -1,9 +1,10 @@
-use anyhow::Result;
-use serde_json::Value;
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
 
 use crate::api::{Api, ModQuery};
-use crate::cli::{ModListArgs, ModViewArgs};
+use crate::cli::{ModCreateArgs, ModListArgs, ModViewArgs};
 use crate::commands::browse::open;
+use crate::commands::versions;
 use crate::labels;
 use crate::markdown;
 use crate::model::{Json, Mod};
@@ -11,7 +12,7 @@ use crate::output::{is_terminal, note, print, print_json, tsv};
 use crate::style::{
     Tone, accent, bold, clean_line, edges, group_digits, hairline, muted, text_width, tone, truncate, width,
 };
-use crate::target::Target;
+use crate::target::{Target, slug_of};
 
 const MAX_TAGS: usize = 3;
 
@@ -146,6 +147,32 @@ pub fn view(api: &Api, args: &ModViewArgs) -> Result<()> {
     }
     let url = api.site_url(&["mods", &item.slug]);
     print(&if is_terminal() { page(&item, url.as_str()) } else { plain_page(&item, url.as_str()) })
+}
+
+pub fn create(api: &Api, args: &ModCreateArgs) -> Result<()> {
+    let target = Target::resolve(Some(&args.target))?;
+    let version = target.version.as_deref().context("Which first version? Pass SLUG@VERSION, such as quartz@1.0.0.")?;
+    let mut body = versions::release_body(&args.release, version)?;
+    let description = versions::read_text(args.description.as_deref(), args.description_file.as_deref())?;
+    let fields = json!({
+        "slug": target.slug,
+        "name": args.name,
+        "summary": args.summary,
+        "description": description.unwrap_or_default(),
+        "games": args.game,
+        "categories": args.category,
+        "sourceUrl": args.source_url.as_deref().unwrap_or_default(),
+        "communityUrl": args.community_url.as_deref().unwrap_or_default(),
+        "isBeta": args.beta,
+    });
+    body.extend(fields.as_object().cloned().unwrap_or_default());
+    if let Some(org) = &args.org {
+        body.insert("organizationId".into(), api.org_detail(slug_of(org, "orgs"))?.organization.id.into());
+    }
+    let saved = api.post(&["mods"], &Value::Object(body))?;
+    let slug = saved["mod"]["slug"].as_str().unwrap_or(&target.slug);
+    let what = format!("{} {}", clean_line(&args.name), numbered(version));
+    versions::published(api, slug, &what, saved["mod"]["isApproved"].as_bool().unwrap_or(false))
 }
 
 fn facts(item: &Mod) -> Vec<(&'static str, String)> {

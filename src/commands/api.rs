@@ -78,7 +78,7 @@ fn typed_value(text: &str) -> Value {
     }
 }
 
-fn read_input(path: &Path) -> Result<Vec<u8>> {
+pub fn read_input(path: &Path) -> Result<Vec<u8>> {
     if path == Path::new("-") {
         let mut body = Vec::new();
         std::io::stdin().read_to_end(&mut body).context("Cannot read standard input")?;

@@ -1,5 +1,6 @@
 //! Where requests go, which token they carry, and which mod the current project is.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -24,8 +25,54 @@ fn parse_host(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub fn token() -> Option<String> {
+pub fn env_token() -> Option<String> {
     std::env::var("MODLIST_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// MODLIST_TOKEN, or else the token `auth login` saved for this host.
+pub fn token(host: &Url) -> Option<String> {
+    env_token().or_else(|| saved_tokens().ok()?.remove(&host_key(host)))
+}
+
+/// Save a host's token, or forget it with `None`. Returns whether one was saved before.
+pub fn save_token(host: &Url, token: Option<&str>) -> Result<bool> {
+    let path = tokens_path()?;
+    let mut tokens = saved_tokens()?;
+    let had = match token {
+        Some(token) => tokens.insert(host_key(host), token.to_string()).is_some(),
+        None => tokens.remove(&host_key(host)).is_some(),
+    };
+    let dir = path.parent().context("Invalid config directory")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+    // A temporary file is private (0600 on Unix), so the token is never readable by others, not even halfway
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::Write::write_all(&mut file, toml::to_string(&tokens)?.as_bytes())?;
+    file.persist(&path).with_context(|| format!("Cannot write {}", path.display()))?;
+    Ok(had)
+}
+
+/// Tokens by host, so a token only ever goes back to the server that gave it.
+fn saved_tokens() -> Result<BTreeMap<String, String>> {
+    let path = tokens_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("Invalid {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e).with_context(|| format!("Cannot read {}", path.display())),
+    }
+}
+
+fn host_key(host: &Url) -> String {
+    host.origin().ascii_serialization()
+}
+
+pub fn tokens_path() -> Result<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|home| home.join(".config")))
+    };
+    Ok(base.context("Cannot find a config directory (set HOME)")?.join("modlist").join("tokens.toml"))
 }
 
 /// `.modlist.toml`, kept beside a mod's source.

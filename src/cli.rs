@@ -46,6 +46,9 @@ pub enum Command {
     /// List, view and download a mod's versions
     #[command(subcommand)]
     Version(VersionCommand),
+    /// List, create, edit and sync a mod's branches
+    #[command(subcommand)]
+    Branch(BranchCommand),
     /// List and view organizations
     #[command(subcommand)]
     Org(OrgCommand),
@@ -88,6 +91,80 @@ pub enum VersionCommand {
     Download(DownloadArgs),
     /// Publish a new version
     Create(VersionCreateArgs),
+}
+
+#[derive(Subcommand)]
+pub enum BranchCommand {
+    /// List a mod's branches
+    #[command(visible_alias = "ls")]
+    List(BranchListArgs),
+    /// Create a new branch
+    Create(BranchCreateArgs),
+    /// Edit or sync a branch
+    Edit(BranchEditArgs),
+    /// Delete a branch
+    Delete(BranchDeleteArgs),
+}
+
+#[derive(Args)]
+pub struct BranchListArgs {
+    /// Slug or URL [default: the mod in .modlist.toml]
+    #[arg(value_name = "MOD")]
+    pub target: Option<String>,
+    #[command(flatten)]
+    pub json: JsonArgs,
+}
+
+#[derive(Args)]
+pub struct BranchCreateArgs {
+    /// Slug or URL [default: the mod in .modlist.toml]
+    #[arg(value_name = "MOD")]
+    pub target: Option<String>,
+    /// Name for the new branch (e.g. alpha, beta)
+    #[arg(short, long)]
+    pub name: String,
+    /// Optional branch description
+    #[arg(short, long)]
+    pub description: Option<String>,
+}
+
+#[derive(Args)]
+pub struct BranchEditArgs {
+    /// Slug or URL [default: the mod in .modlist.toml]
+    #[arg(value_name = "MOD")]
+    pub target: Option<String>,
+    #[command(flatten)]
+    pub branch: BranchArgs,
+    /// Rename the branch
+    #[arg(long)]
+    pub rename: Option<String>,
+    /// Update the branch description
+    #[arg(short, long)]
+    pub description: Option<String>,
+    /// Make this the default branch
+    #[arg(long)]
+    pub default: bool,
+    /// Make this the default beta branch
+    #[arg(long, conflicts_with = "unset_beta")]
+    pub set_beta: bool,
+    /// Unset this as the default beta branch
+    #[arg(long)]
+    pub unset_beta: bool,
+    /// Sync newer approved releases from another branch (name or id)
+    #[arg(long, value_name = "BRANCH", conflicts_with = "no_sync")]
+    pub sync: Option<String>,
+    /// Stop syncing with another branch
+    #[arg(long)]
+    pub no_sync: bool,
+}
+
+#[derive(Args)]
+pub struct BranchDeleteArgs {
+    /// Slug or URL [default: the mod in .modlist.toml]
+    #[arg(value_name = "MOD")]
+    pub target: Option<String>,
+    #[command(flatten)]
+    pub branch: BranchArgs,
 }
 
 #[derive(Subcommand)]

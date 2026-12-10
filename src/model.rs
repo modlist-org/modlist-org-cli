@@ -87,6 +87,7 @@ pub struct Branch {
     pub description: String,
     pub is_default: bool,
     pub is_beta: bool,
+    pub synced_branch_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -200,15 +201,62 @@ impl Mod {
         self.branch(&version.branch_id).map_or("", |b| &b.name)
     }
 
-    /// Newest approved version: of the branch, or else of the default branch, or else of any.
+    /// Branch id followed by any upstream branches it syncs from, stopping on missing targets or cycles.
+    pub fn branch_sync_chain<'a>(&'a self, start_id: &'a str) -> Vec<&'a str> {
+        let mut chain = Vec::new();
+        let mut cur = Some(start_id);
+        while let Some(id) = cur {
+            if chain.contains(&id) {
+                break;
+            }
+            chain.push(id);
+            cur = self.branch(id).and_then(|b| b.synced_branch_id.as_deref());
+        }
+        chain
+    }
+
+    /// Versions belonging to a branch, plus approved versions inherited from synced upstream branches.
+    pub fn branch_versions(&self, branch_id: &str) -> Vec<&Version> {
+        let chain = self.branch_sync_chain(branch_id);
+        if chain.len() <= 1 {
+            return self.versions.iter().filter(|v| v.branch_id == branch_id).collect();
+        }
+        let norm = |s: &str| s.trim().strip_prefix(['v', 'V']).unwrap_or(s.trim()).to_ascii_lowercase();
+        let own: Vec<String> =
+            self.versions.iter().filter(|v| v.branch_id == branch_id).map(|v| norm(&v.version)).collect();
+        self.versions
+            .iter()
+            .filter(|v| {
+                v.branch_id == branch_id
+                    || (v.is_approved && chain.contains(&v.branch_id.as_str()) && !own.contains(&norm(&v.version)))
+            })
+            .collect()
+    }
+
+    /// Newest approved version: of the branch (including synced upstream), or else of the default branch, or else of any.
     pub fn latest(&self, branch_id: Option<&str>) -> Option<&Version> {
-        let newest = |id: &str| self.versions.iter().find(|v| v.is_approved && v.branch_id == id);
+        let newest = |id: &str| {
+            let chain = self.branch_sync_chain(id);
+            self.versions.iter().find(|v| v.is_approved && chain.contains(&v.branch_id.as_str()))
+        };
         match branch_id {
             Some(id) => newest(id),
             None => newest(&self.default_branch_id)
                 .or_else(|| self.versions.iter().find(|v| v.is_approved))
                 .or(self.latest_version.as_ref()),
         }
+    }
+
+    pub fn branch_json(&self, branch: &Branch) -> Value {
+        json!({
+            "id": branch.id,
+            "name": branch.name,
+            "description": branch.description,
+            "default": branch.is_default,
+            "beta": branch.is_beta,
+            "syncedBranch": branch.synced_branch_id.as_deref().and_then(|id| self.branch(id)).map(|b| &b.name),
+            "latestVersion": self.latest(Some(&branch.id)).map(|v| &v.version),
+        })
     }
 
     pub fn version_json(&self, version: &Version) -> Value {
@@ -226,6 +274,8 @@ impl Mod {
         })
     }
 }
+
+pub const BRANCH_FIELDS: &[&str] = &["id", "name", "description", "default", "beta", "syncedBranch", "latestVersion"];
 
 pub const VERSION_FIELDS: &[&str] = &[
     "id",
@@ -270,7 +320,16 @@ impl Json for Mod {
         let branches: Vec<Value> = self
             .branches
             .iter()
-            .map(|b| json!({ "id": b.id, "name": b.name, "description": b.description, "default": b.is_default, "beta": b.is_beta }))
+            .map(|b| {
+                json!({
+                    "id": b.id,
+                    "name": b.name,
+                    "description": b.description,
+                    "default": b.is_default,
+                    "beta": b.is_beta,
+                    "syncedBranch": b.synced_branch_id.as_deref().and_then(|id| self.branch(id)).map(|x| &x.name),
+                })
+            })
             .collect();
         json!({
             "id": self.id,
@@ -349,6 +408,45 @@ mod tests {
         assert_eq!(keys(OrgSummary::default().json()), OrgSummary::FIELDS);
         assert_eq!(keys(OrgDetail { organization: Org::default(), mods: vec![] }.json()), OrgDetail::FIELDS);
         assert_eq!(keys(Mod::default().version_json(&Version::default())), VERSION_FIELDS);
+        assert_eq!(keys(Mod::default().branch_json(&Branch::default())), BRANCH_FIELDS);
+    }
+
+    #[test]
+    fn synced_branch_inherits_newer_approved_versions_and_breaks_cycles() {
+        let version = |v: &str, branch: &str, is_approved| Version {
+            version: v.into(),
+            branch_id: branch.into(),
+            is_approved,
+            ..Version::default()
+        };
+        let branch = |id: &str, sync: Option<&str>| Branch {
+            id: id.into(),
+            name: id.into(),
+            synced_branch_id: sync.map(Into::into),
+            ..Branch::default()
+        };
+        let item = Mod {
+            default_branch_id: "main".into(),
+            branches: vec![
+                branch("main", None),
+                branch("alpha", Some("main")),
+                branch("cyc1", Some("cyc2")),
+                branch("cyc2", Some("cyc1")),
+            ],
+            versions: vec![
+                version("3.0.0", "main", true),
+                version("3.0.0-alpha-10", "alpha", true),
+                version("2.1.1", "main", true),
+            ],
+            ..Mod::default()
+        };
+        assert_eq!(item.branch_sync_chain("alpha"), vec!["alpha", "main"]);
+        assert_eq!(item.branch_sync_chain("cyc1"), vec!["cyc1", "cyc2"]);
+        assert_eq!(item.latest(Some("alpha")).unwrap().version, "3.0.0");
+        assert_eq!(
+            item.branch_versions("alpha").iter().map(|v| v.version.as_str()).collect::<Vec<_>>(),
+            vec!["3.0.0", "3.0.0-alpha-10", "2.1.1"]
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Which mod, and which version of it, a command is about.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use crate::cli::BranchArgs;
 use crate::config::{self, Project};
-use crate::model::{Mod, Version};
+use crate::model::{Branch, Mod, Version};
 use crate::style::clean_line;
 
 #[derive(Debug, PartialEq)]
@@ -44,18 +44,7 @@ impl Target {
             return item.beta_branch_id.as_deref().map(Some).context("This mod has no beta branch.");
         }
         let Some(name) = args.branch.as_deref().or(self.branch.as_deref()) else { return Ok(None) };
-        let branch = item
-            .branches
-            .iter()
-            .find(|b| b.id == name)
-            .or_else(|| item.branches.iter().find(|b| b.name.eq_ignore_ascii_case(name)));
-        match branch {
-            Some(branch) => Ok(Some(&branch.id)),
-            None => {
-                let names: Vec<String> = item.branches.iter().map(|b| clean_line(&b.name)).collect();
-                bail!("Branch \"{name}\" not found. Branches: {}", names.join(", "))
-            }
-        }
+        Ok(Some(&find_branch(item, name)?.id))
     }
 
     /// The version asked for, or else the latest.
@@ -64,20 +53,36 @@ impl Target {
         let Some(wanted) = &self.version else {
             return item.latest(branch).context("No approved version available.");
         };
-        // Numbers are unique per branch only, so the default branch goes first
+        // Numbers are unique per branch only, so the requested/default branch goes first
         let same = |v: &&Version| plain_number(&v.version) == plain_number(wanted);
-        let mut matches = item.versions.iter().filter(same);
         let found = match branch {
-            Some(id) => matches.find(|v| v.branch_id == id),
+            Some(id) => {
+                let chain = item.branch_sync_chain(id);
+                item.versions.iter().filter(same).find(|v| v.branch_id == id).or_else(|| {
+                    item.versions.iter().filter(same).find(|v| v.is_approved && chain.contains(&v.branch_id.as_str()))
+                })
+            }
             None => item
                 .versions
                 .iter()
                 .filter(same)
                 .find(|v| v.branch_id == item.default_branch_id)
-                .or_else(|| matches.next()),
+                .or_else(|| item.versions.iter().find(same)),
         };
         found.with_context(|| format!("Version \"{wanted}\" not found."))
     }
+}
+
+/// Resolve a branch by id or case-insensitive name.
+pub fn find_branch<'a>(item: &'a Mod, name: &str) -> Result<&'a Branch> {
+    item.branches
+        .iter()
+        .find(|b| b.id == name)
+        .or_else(|| item.branches.iter().find(|b| b.name.eq_ignore_ascii_case(name)))
+        .ok_or_else(|| {
+            let names: Vec<String> = item.branches.iter().map(|b| clean_line(&b.name)).collect();
+            anyhow::anyhow!("Branch \"{name}\" not found. Branches: {}", names.join(", "))
+        })
 }
 
 // Same rule as the server's normalizeVersionString

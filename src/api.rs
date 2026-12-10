@@ -201,6 +201,18 @@ impl Api {
         response.json().context("The server sent something unexpected")
     }
 
+    /// Send JSON to `/api/{segments}` with PUT.
+    pub fn put(&self, segments: &[&str], body: &Value) -> Result<Value> {
+        let response = check(self.send(self.request(Method::PUT, self.api_url(segments)).json(body))?)?;
+        response.json().context("The server sent something unexpected")
+    }
+
+    /// Send DELETE to `/api/{segments}`.
+    pub fn delete(&self, segments: &[&str]) -> Result<Value> {
+        let response = check(self.send(self.request(Method::DELETE, self.api_url(segments)))?)?;
+        response.json().context("The server sent something unexpected")
+    }
+
     /// The same, with a refusal returned as it is: the device login reads its own error codes.
     pub fn post_unchecked(&self, segments: &[&str], body: &Value) -> Result<Value> {
         let response = self.send(self.request(Method::POST, self.api_url(segments)).json(body))?;

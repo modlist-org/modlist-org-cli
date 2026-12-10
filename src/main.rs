@@ -18,7 +18,7 @@ use clap::{CommandFactory, Parser};
 use reqwest::StatusCode;
 
 use api::{Api, ApiError};
-use cli::{AuthCommand, Cli, Command, ModCommand, OrgCommand, VersionCommand};
+use cli::{AuthCommand, BranchCommand, Cli, Command, ModCommand, OrgCommand, VersionCommand};
 use style::{Tone, bold_tone};
 
 // Same as gh
@@ -56,6 +56,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Version(VersionCommand::Download(args)) | Command::Download(args) => {
             commands::download::download(&Api::new()?, &args)
         }
+        Command::Branch(BranchCommand::List(args)) => commands::branches::list(&Api::new()?, &args),
+        Command::Branch(BranchCommand::Create(args)) => commands::branches::create(&Api::new()?, &args),
+        Command::Branch(BranchCommand::Edit(args)) => commands::branches::edit(&Api::new()?, &args),
+        Command::Branch(BranchCommand::Delete(args)) => commands::branches::delete(&Api::new()?, &args),
         Command::Org(OrgCommand::List(args)) => commands::orgs::list(&Api::new()?, &args),
         Command::Org(OrgCommand::View(args)) => commands::orgs::view(&Api::new()?, &args),
         Command::Browse(args) => commands::browse::browse(&Api::new()?, &args),

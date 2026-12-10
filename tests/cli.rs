@@ -688,6 +688,87 @@ fn mod_list_pagination_and_safety() {
 }
 
 #[test]
+fn branch_management_and_sync() {
+    const SYNCED_MOD: &str = r#"{ "mod": {
+      "_id": "1", "name": "Quartz", "slug": "quartz", "summary": "Mod", "description": "",
+      "games": ["adofai"], "categories": ["ui"], "downloads": 10, "isApproved": true,
+      "defaultBranchId": "m", "betaBranchId": "b", "updatedAt": "2026-12-10T13:00:00Z",
+      "branches": [
+        { "_id": "m", "name": "main", "isDefault": true },
+        { "_id": "b", "name": "alpha", "isBeta": true, "syncedBranchId": "m" }
+      ],
+      "versions": [
+        { "_id": "v3", "branchId": "m", "version": "3.0.0", "isApproved": true, "files": [{ "index": 0, "loader": "melonloader" }] },
+        { "_id": "v2", "branchId": "b", "version": "3.0.0-alpha-10", "isApproved": true, "isBeta": true, "files": [{ "index": 0 }] }
+      ] }, "latestVersion": null }"#;
+
+    let server = Server::start(move |request, base| {
+        let path = request.line.split(' ').nth(1).unwrap();
+        let json =
+            |status, body: &str| (status, vec![("Content-Type", "application/json".into())], body.as_bytes().to_vec());
+        match path {
+            "/api/mods/quartz" => json(200, SYNCED_MOD),
+            "/api/mods/quartz/branches" if request.line.starts_with("POST ") => {
+                json(200, r#"{"success":true,"branch":{"_id":"n","name":"nightly"}}"#)
+            }
+            "/api/mods/quartz/branches/b"
+                if request.line.starts_with("PUT ") || request.line.starts_with("DELETE ") =>
+            {
+                json(200, r#"{"success":true}"#)
+            }
+            _ => site(request, base),
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+
+    // Synced alpha branch lists and resolves main's newer 3.0.0
+    let run = server.run(dir.path(), &["branch", "list", "quartz"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert_eq!(out(&run), "main\tdefault\t\t3.0.0\t\nalpha\tbeta\tmain\t3.0.0\t\n");
+
+    let run = server.run(dir.path(), &["version", "view", "quartz", "-b", "alpha"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(out(&run).contains("version:\t3.0.0\nbranch:\tmain\n"), "{}", out(&run));
+
+    let run = server.run(dir.path(), &["version", "list", "quartz", "-b", "alpha", "--json", "version,branch"]);
+    assert_eq!(
+        out(&run),
+        "[{\"version\":\"3.0.0\",\"branch\":\"main\"},{\"version\":\"3.0.0-alpha-10\",\"branch\":\"alpha\"}]\n"
+    );
+
+    // Branch edit sends syncedBranchId (and null on --no-sync)
+    let run = server.run(dir.path(), &["branch", "edit", "quartz", "-b", "alpha", "--sync", "main", "--set-beta"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    assert!(sent.line.starts_with("PUT /api/mods/quartz/branches/b "));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&sent.body).unwrap(),
+        serde_json::json!({ "isBeta": true, "syncedBranchId": "m" })
+    );
+
+    let run = server.run(dir.path(), &["branch", "edit", "quartz", "-b", "alpha", "--no-sync"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&sent.body).unwrap(),
+        serde_json::json!({ "syncedBranchId": null })
+    );
+
+    // Branch create and delete
+    let run = server.run(dir.path(), &["branch", "create", "quartz", "-n", "nightly"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let run = server.run(dir.path(), &["branch", "delete", "quartz", "-b", "alpha"]);
+    assert!(run.status.success(), "{}", err(&run));
+    assert!(server.lines().last().unwrap().starts_with("DELETE /api/mods/quartz/branches/b "));
+
+    // Empty edit fails before calling server
+    let before = server.lines().len();
+    let run = server.run(dir.path(), &["branch", "edit", "quartz", "-b", "alpha"]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(server.lines().len(), before);
+}
+
+#[test]
 fn completions() {
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let run = Command::new(env!("CARGO_BIN_EXE_modlist")).args(["completion", shell]).output().unwrap();

@@ -21,8 +21,10 @@ pub fn list(api: &Api, args: &VersionListArgs) -> Result<()> {
     let item = api.mod_detail(&target.slug)?.item;
     // A list shows every branch unless one is asked for here; the project's branch is for publishing
     let branch = Target { branch: None, ..target }.branch_id(&item, &args.branch)?;
-    let versions: Vec<&Version> =
-        item.versions.iter().filter(|v| branch.is_none_or(|id| v.branch_id == id)).take(args.limit).collect();
+    let versions: Vec<&Version> = match branch {
+        Some(id) => item.branch_versions(id).into_iter().take(args.limit).collect(),
+        None => item.versions.iter().take(args.limit).collect(),
+    };
 
     if args.json.wanted() {
         let values = versions.iter().map(|v| item.version_json(v)).collect();

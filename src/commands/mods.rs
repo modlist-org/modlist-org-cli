@@ -212,12 +212,19 @@ pub fn create(api: &Api, args: &ModCreateArgs) -> Result<()> {
 
 fn facts(item: &Mod) -> Vec<(&'static str, String)> {
     let join = |items: Vec<&str>| clean_line(&items.join(", "));
-    let branches: Vec<&str> = item.branches.iter().map(|b| b.name.as_str()).collect();
+    let branches: Vec<String> = item
+        .branches
+        .iter()
+        .map(|b| match b.synced_branch_id.as_deref().and_then(|id| item.branch(id)) {
+            Some(src) => format!("{} (synced with {})", b.name, src.name),
+            None => b.name.clone(),
+        })
+        .collect();
     let mut facts = vec![
         ("Creators", join(item.credits())),
         ("Game", join(item.games.iter().map(|g| labels::game(g)).collect())),
         ("Categories", join(item.categories.iter().map(|c| labels::category(c)).collect())),
-        ("Branches", if branches.len() > 1 { join(branches) } else { String::new() }),
+        ("Branches", if branches.len() > 1 { clean_line(&branches.join(", ")) } else { String::new() }),
         ("Dependencies", join(item.dependencies.iter().map(String::as_str).collect())),
         ("Updated", date(&item.updated_at)),
         ("Source Code", clean_line(&item.source_url)),

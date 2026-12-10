@@ -1,5 +1,6 @@
 pub mod api;
 pub mod auth;
+pub mod branches;
 pub mod browse;
 pub mod download;
 pub mod mods;

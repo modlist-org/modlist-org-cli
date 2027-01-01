@@ -46,6 +46,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Mod(ModCommand::List(args)) | Command::Search(args) => commands::mods::list(&Api::new()?, &args),
         Command::Mod(ModCommand::View(args)) => commands::mods::view(&Api::new()?, &args),
         Command::Mod(ModCommand::Create(args)) => commands::mods::create(&Api::new()?, &args),
+        Command::Mod(ModCommand::Edit(args)) => commands::mods::edit(&Api::new()?, &args),
         Command::Version(VersionCommand::Create(args)) => commands::versions::create(&Api::new()?, &args),
         Command::Auth(AuthCommand::Login) => commands::auth::login(&Api::new()?),
         Command::Auth(AuthCommand::Logout) => commands::auth::logout(&Api::new()?),

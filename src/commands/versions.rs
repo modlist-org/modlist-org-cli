@@ -93,6 +93,7 @@ pub fn release_body(release: &ReleaseArgs, version: &str) -> Result<Map<String, 
     let mut body = Map::new();
     body.insert("version".into(), version.into());
     body.insert("files".into(), files.into());
+    body.insert("notify".into(), release.notify.as_str().into());
     if let Some(changelog) = read_text(release.changelog.as_deref(), release.changelog_file.as_deref())? {
         body.insert("changelog".into(), changelog.into());
     }

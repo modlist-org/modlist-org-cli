@@ -311,6 +311,7 @@ fn login_then_publish() {
                 json(200, r#"{"user":{"id":"u","username":"sq","globalName":"Square"}}"#.into())
             }
             "/api/auth/me" => json(200, r#"{"user":null}"#.into()),
+            "/api/mods" if logged_in => json(200, r#"{"mod":{"slug":"quartz","isApproved":true}}"#.into()),
             "/api/mods/quartz/versions" if logged_in => {
                 json(200, r#"{"success":true,"version":{"isApproved":false}}"#.into())
             }
@@ -331,7 +332,59 @@ fn login_then_publish() {
     }
     assert!(out(&server.run_saved(dir.path(), &["auth", "status"])).contains("as Square (@sq)"));
 
-    let args = ["version", "create", "quartz@2.2.0", "-b", "alpha", "-f", "umm=https://x.io/a.zip", "-m", "Fixes"];
+    let logo = dir.path().join("logo.svg");
+    std::fs::write(&logo, "<svg/>").unwrap();
+    let run = server.run_saved(
+        dir.path(),
+        &[
+            "mod",
+            "create",
+            "quartz@1",
+            "-n",
+            "Quartz",
+            "-s",
+            "Test",
+            "-g",
+            "adofai",
+            "-c",
+            "ui",
+            "--beta",
+            "--logo",
+            logo.to_str().unwrap(),
+            "--notify",
+            "none",
+            "-f",
+            "https://x.io/a.zip",
+        ],
+    );
+    assert!(run.status.success(), "{}", err(&run));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["logo"], "data:image/svg+xml;base64,PHN2Zy8+");
+    assert_eq!(body["notify"], "none");
+    assert_eq!(body["isBeta"], true);
+    let run = server.run_saved(dir.path(), &["version", "create", "quartz@2.1.2", "-f", "https://x.io/a.zip"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&sent.body).unwrap()["notify"], "ping");
+    let run = server.run_saved(dir.path(), &["mod", "edit", "quartz", "--remove-logo"]);
+    assert!(run.status.success(), "{}", err(&run));
+    let sent = server.seen.lock().unwrap().last().unwrap().clone();
+    assert!(sent.line.starts_with("PUT /api/mods/quartz "));
+    assert_eq!(sent.body, r#"{"logo":""}"#);
+    let args = [
+        "version",
+        "create",
+        "quartz@2.2.0",
+        "-b",
+        "alpha",
+        "-f",
+        "umm=https://x.io/a.zip",
+        "-m",
+        "Fixes",
+        "--notify",
+        "silent",
+    ];
     let run = server.run_saved(dir.path(), &args);
     assert!(run.status.success(), "{}", err(&run));
     assert_eq!(out(&run), format!("{}/mods/quartz\n", server.url));
@@ -341,7 +394,7 @@ fn login_then_publish() {
     assert_eq!(
         body,
         serde_json::json!({ "version": "2.2.0", "files": [{ "url": "https://x.io/a.zip", "loader": "umm" }],
-            "changelog": "Fixes", "branchId": "b" })
+            "changelog": "Fixes", "branchId": "b", "notify": "silent" })
     );
 
     let before = server.lines().len();

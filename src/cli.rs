@@ -78,6 +78,8 @@ pub enum ModCommand {
     View(ModViewArgs),
     /// Submit a new mod with its first version
     Create(Box<ModCreateArgs>),
+    /// Update the supplied mod details
+    Edit(Box<ModEditArgs>),
 }
 
 #[derive(Subcommand)]
@@ -212,12 +214,8 @@ pub struct ModCreateArgs {
     /// One line about the mod
     #[arg(short, long)]
     pub summary: String,
-    /// Description in Markdown
-    #[arg(short, long, conflicts_with = "description_file")]
-    pub description: Option<String>,
-    /// Read the description from a file; `-` reads standard input
-    #[arg(long, value_name = "PATH")]
-    pub description_file: Option<std::path::PathBuf>,
+    #[command(flatten)]
+    pub details: ModDetails,
     /// Game it is for (repeatable)
     #[arg(short, long, required = true, value_delimiter = ',', value_parser = PossibleValuesParser::new(GAMES))]
     pub game: Vec<String>,
@@ -227,12 +225,6 @@ pub struct ModCreateArgs {
     /// Organization to publish under, by slug; you must be a member
     #[arg(long)]
     pub org: Option<String>,
-    /// Link to the source code
-    #[arg(long, value_name = "URL")]
-    pub source_url: Option<String>,
-    /// Link to a community, such as a Discord server
-    #[arg(long, value_name = "URL")]
-    pub community_url: Option<String>,
     /// Put the first version in a beta branch
     #[arg(long)]
     pub beta: bool,
@@ -241,7 +233,52 @@ pub struct ModCreateArgs {
 }
 
 #[derive(Args)]
+pub struct ModEditArgs {
+    /// Slug or URL [default: the mod in .modlist.toml]
+    #[arg(value_name = "MOD")]
+    pub target: Option<String>,
+    #[arg(short, long)]
+    pub name: Option<String>,
+    #[arg(short, long)]
+    pub summary: Option<String>,
+    #[arg(short, long, value_delimiter = ',', value_parser = PossibleValuesParser::new(GAMES))]
+    pub game: Vec<String>,
+    #[arg(short, long, value_delimiter = ',', value_parser = PossibleValuesParser::new(CATEGORIES))]
+    pub category: Vec<String>,
+    /// Remove the current logo
+    #[arg(long, conflicts_with = "logo")]
+    pub remove_logo: bool,
+    #[command(flatten)]
+    pub details: ModDetails,
+}
+
+#[derive(Args)]
+pub struct ModDetails {
+    /// Description in Markdown
+    #[arg(short, long, conflicts_with = "description_file")]
+    pub description: Option<String>,
+    /// Read the description from a file; `-` reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub description_file: Option<std::path::PathBuf>,
+    /// Upload a PNG, JPEG, GIF, WebP, AVIF or SVG logo (up to 1 MiB)
+    #[arg(long, value_name = "PATH")]
+    pub logo: Option<std::path::PathBuf>,
+    /// Replace translations from a JSON file keyed by en-US, ko-KR or zh-CN
+    #[arg(long, value_name = "PATH")]
+    pub translations_file: Option<std::path::PathBuf>,
+    /// Link to the source code
+    #[arg(long, value_name = "URL")]
+    pub source_url: Option<String>,
+    /// Link to a community, such as a Discord server
+    #[arg(long, value_name = "URL")]
+    pub community_url: Option<String>,
+}
+
+#[derive(Args)]
 pub struct ReleaseArgs {
+    /// Discord announcement: mention, post without mentions, or skip
+    #[arg(long, default_value = "ping", value_parser = ["ping", "silent", "none"])]
+    pub notify: String,
     /// Download link: [FOR,…=]URL (repeatable)
     #[arg(short, long = "file", value_name = "[FOR=]URL", required = true)]
     pub files: Vec<String>,

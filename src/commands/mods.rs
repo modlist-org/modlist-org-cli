@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Map, Value, json};
 
 use crate::api::{Api, ModQuery, PAGE_SIZE};
-use crate::cli::{ModCreateArgs, ModListArgs, ModViewArgs};
+use crate::cli::{ModCreateArgs, ModDetails, ModEditArgs, ModListArgs, ModViewArgs};
 use crate::commands::browse::open;
 use crate::commands::versions;
 use crate::labels;
@@ -184,20 +185,83 @@ pub fn view(api: &Api, args: &ModViewArgs) -> Result<()> {
     print(&if is_terminal() { page(&item, url.as_str()) } else { plain_page(&item, url.as_str()) })
 }
 
+fn details(body: &mut Map<String, Value>, args: &ModDetails) -> Result<()> {
+    if let Some(text) = versions::read_text(args.description.as_deref(), args.description_file.as_deref())? {
+        body.insert("description".into(), text.into());
+    }
+    for (key, value) in [("sourceUrl", &args.source_url), ("communityUrl", &args.community_url)] {
+        if let Some(url) = value {
+            body.insert(key.into(), json!(url));
+        }
+    }
+    if let Some(path) = &args.logo {
+        let extension = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
+        let mime = match extension.as_str() {
+            "jpg" | "jpeg" => "jpeg",
+            "svg" => "svg+xml",
+            "png" | "webp" | "gif" | "avif" => &extension,
+            _ => bail!("Unsupported logo format: {}", path.display()),
+        };
+        let bytes = std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        if bytes.is_empty() || bytes.len() > 1024 * 1024 {
+            bail!("The logo must be between 1 byte and 1 MiB.");
+        }
+        body.insert("logo".into(), format!("data:image/{mime};base64,{}", STANDARD.encode(bytes)).into());
+    }
+    if let Some(path) = &args.translations_file {
+        let file = std::fs::File::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        let translations: Map<String, Value> = serde_json::from_reader(file).context("Invalid translations JSON")?;
+        for (locale, entry) in &translations {
+            let fields = entry.as_object().context("Expected a translation object")?;
+            if !matches!(locale.as_str(), "en-US" | "ko-KR" | "zh-CN")
+                || fields.is_empty()
+                || fields.iter().any(|(k, v)| !matches!(k.as_str(), "summary" | "description") || !v.is_string())
+            {
+                bail!("Expected en-US, ko-KR or zh-CN with summary and/or description strings.");
+            }
+        }
+        body.insert("translations".into(), Value::Object(translations));
+    }
+    Ok(())
+}
+
+pub fn edit(api: &Api, args: &ModEditArgs) -> Result<()> {
+    let target = Target::resolve(args.target.as_deref())?;
+    let mut body = Map::new();
+    details(&mut body, &args.details)?;
+    if let Some(name) = &args.name {
+        body.insert("name".into(), json!(name));
+    }
+    if let Some(summary) = &args.summary {
+        body.insert("summary".into(), json!(summary));
+    }
+    if !args.game.is_empty() {
+        body.insert("games".into(), json!(args.game));
+    }
+    if !args.category.is_empty() {
+        body.insert("categories".into(), json!(args.category));
+    }
+    if args.remove_logo {
+        body.insert("logo".into(), json!(""));
+    }
+    if body.is_empty() {
+        bail!("Supply at least one detail to edit.");
+    }
+    api.put(&["mods", &target.slug], &Value::Object(body))?;
+    print(&format!("{}\n", api.site_url(&["mods", &target.slug])))
+}
+
 pub fn create(api: &Api, args: &ModCreateArgs) -> Result<()> {
     let target = Target::resolve(Some(&args.target))?;
     let version = target.version.as_deref().context("Which first version? Pass SLUG@VERSION, such as quartz@1.0.0.")?;
     let mut body = versions::release_body(&args.release, version)?;
-    let description = versions::read_text(args.description.as_deref(), args.description_file.as_deref())?;
+    details(&mut body, &args.details)?;
     let fields = json!({
         "slug": target.slug,
         "name": args.name,
         "summary": args.summary,
-        "description": description.unwrap_or_default(),
         "games": args.game,
         "categories": args.category,
-        "sourceUrl": args.source_url.as_deref().unwrap_or_default(),
-        "communityUrl": args.community_url.as_deref().unwrap_or_default(),
         "isBeta": args.beta,
     });
     body.extend(fields.as_object().cloned().unwrap_or_default());

@@ -48,8 +48,14 @@ modlist version create quartz@2.2.0 --branch main \
   --file umm=https://github.com/me/quartz/releases/download/v2.2.0/Quartz-UMM.zip \
   --changelog-file CHANGELOG.md
 modlist mod create quartz@1.0.0 --name Quartz --summary "Key viewer" -g adofai -c ui \
-  --file https://github.com/me/quartz/releases/download/v1.0.0/Quartz.zip
+  --file https://github.com/me/quartz/releases/download/v1.0.0/Quartz.zip \
+  --beta --logo logo.png
+modlist mod edit quartz --description-file README.md --translations-file translations.json
 ```
+
+Both create commands default to `--notify ping` (Discord role mention). Verified developers and admins can use `--notify silent` to post without mentions or `--notify none` to skip the post.
+
+`mod create` and `mod edit` accept `--logo PATH` (up to 1 MiB). Use `mod edit --remove-logo` to clear it. `--translations-file` replaces all translations with a JSON object such as `{"ko-KR":{"summary":"키 뷰어"}}`. Supported locales are `en-US`, `ko-KR` and `zh-CN`; each accepts `summary` and `description`. Omitted edit options leave existing fields alone.
 
 `auth login` shows a code to approve at modlist.org/device and saves the token for 90 days. modlist.org stores links, not files: a `--file` is a download link, prefixed with what it is for (a loader, an OS or a game version). Mods and versions from creators who are not verified wait for a moderator.
 
